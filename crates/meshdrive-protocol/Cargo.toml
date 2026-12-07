@@ -1,0 +1,16 @@
+[package]
+name = "meshdrive-protocol"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Shared versioned wire contracts and error schemas for MeshDrive"
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

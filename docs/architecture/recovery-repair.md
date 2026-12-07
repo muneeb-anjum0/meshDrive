@@ -61,11 +61,12 @@ sequenceDiagram
 
 ## 3. Generation-Aware Safe Garbage Collection (GC)
 
-To prevent delayed `DELETE` requests from deleting newly re-uploaded identical content:
-- Every physical object is addressed by **`ChunkGenerationId`** (UUIDv4), **never** by `PlaintextDigest`.
-- If a chunk is reclaimed and later re-uploaded, it gets a **brand-new `ChunkGenerationId`**.
-- Storage nodes record a bounded tombstone or reject resurrected writes for a deleted `generation_id`.
-- **MVP Policy:** Physical GC is **manual/explicit** (`maintenance gc --dry-run` then `--execute --confirm`), disabled from automatic background execution until verified in Phase 10/11.
+`ChunkGenerationId` UUIDs prevent stale `DELETE` requests from deleting a *newly* uploaded generation, **but do not alone protect** against all concurrency races. Physical GC must enforce all of the following guards:
+- **Committed & Pending Uploads:** Zero rows in `file_chunks` (for `COMMITTED` files) and zero rows in `upload_chunks` (for active uploads).
+- **Active Downloads, Verifications & Repairs:** Zero in-memory download/verify pins and zero `PENDING`/`RUNNING` `repair_jobs` referencing the `generation_id`.
+- **Delayed Writes:** Storage nodes record a bounded tombstone upon `DELETE` so any delayed `PUT` for that deleted `generation_id` is rejected (`409 Conflict`).
+- **Restored Older Metadata & Interrupted Reclamation:** Generations marked `DELETING` remain quarantined across coordinator restarts and are never resurrected.
+- **MVP Policy:** Physical GC is **disabled by default** in MVP. Logical deletion (`files.state = 'DELETED'`) is standard; manual physical reclamation (`maintenance gc --dry-run` / `--execute`) is permitted only after Phase 11 race-condition tests verify safety (unreclaimed deleted storage is otherwise an intentional MVP limitation).
 
 ```mermaid
 stateDiagram-v2

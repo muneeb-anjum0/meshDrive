@@ -2,8 +2,8 @@
 
 **MeshDrive** is a self-hosted distributed storage engine written in Rust that pools spare storage across multiple independent computers into a single logical storage layer.
 
-> **Current Project Status:** **Phase 0 (Architecture & Engineering Specification Complete — Pre-Implementation).**
-> No application code, binaries, or containers exist yet. All capabilities described below are the finalized architectural specification awaiting Phase 1 implementation.
+> **Current Project Status:** **Phase 1 (Engineering Foundation — In Progress / Verified Workspace).**
+> The Phase 0 architectural specification is complete, and the foundational Rust workspace (`meshdrive-core`, `meshdrive-protocol`, `meshdrive-storage` boundary) is implemented with validated domain primitives, configuration, structured logging, and CI. Storage engine, coordinator, node daemon, CLI, and Web UI are **planned** and not yet implemented.
 
 ---
 
@@ -18,7 +18,31 @@ Storage across personal machines and homelab nodes is fragmented—users manuall
 - **Reliability & Recovery:** Crash-safe SQLite metadata (WAL), persisted capacity reservations, fallback replica retrieval, corruption detection, bounded background repair, and conservative generation-aware garbage collection.
 - **Dual Interfaces:** A Rust CLI (`meshdrive`) and a React + TypeScript Web UI consuming the exact same `/api/v1/` coordinator REST API.
 
-## Planned Architecture
+## Implemented Workspace Foundation (Phase 1)
+
+```mermaid
+flowchart BT
+    CORE["meshdrive-core<br/>(IDs, Digests, ByteCount, RF, Config, Logging)"]
+    PROTO["meshdrive-protocol<br/>(ProtocolVersion, ErrorCode, ErrorResponse)"]
+    STORAGE["meshdrive-storage<br/>(Phase 2 Storage Boundary)"]
+
+    PROTO --> CORE
+    STORAGE --> CORE
+```
+
+### Build & Verification Commands
+
+Prerequisites: Rust `1.100.1` (managed via `rust-toolchain.toml` with `rustfmt` and `clippy`).
+
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo build --workspace --locked
+```
+
+## Planned Target Architecture (Phases 2–13)
 
 ```mermaid
 flowchart TB

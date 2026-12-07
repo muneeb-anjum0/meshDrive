@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/meshdrive-core",
+    "crates/meshdrive-protocol",
+    "crates/meshdrive-storage",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+publish = false
+# License intentionally omitted until approved by repository owner (see docs/roadmap.md).
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }

@@ -52,26 +52,30 @@ erDiagram
 - **Columns:** `idempotency_key TEXT`, `target_file_name TEXT NOT NULL`, `expected_size_bytes INTEGER`, `replication_factor INTEGER NOT NULL`, `state TEXT NOT NULL`, `error_code TEXT`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.
 
 ### `chunks`
-- **PK:** `chunk_id TEXT PRIMARY KEY`
+- **PK:** `chunk_id TEXT PRIMARY KEY` (UUIDv4)
 - **Unique:** `UNIQUE(plaintext_digest)`
-- **Columns:** `plaintext_digest TEXT NOT NULL`, `plaintext_length INTEGER NOT NULL`, `active_generation_id TEXT`, `state TEXT NOT NULL` (`CREATING | ACTIVE | DELETING | RETIRED`), `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.
+- **Columns:** `plaintext_digest TEXT NOT NULL`, `plaintext_length INTEGER NOT NULL`, `active_generation_id TEXT`, `claim_upload_id TEXT`, `claim_attempt_id TEXT`, `expected_generation_id TEXT`, `claim_expires_at TEXT`, `state TEXT NOT NULL` (`CREATING | ACTIVE | DELETING | RETIRED`), `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.
+- **Relational Integrity:** `FOREIGN KEY (chunk_id, active_generation_id) REFERENCES chunk_generations(chunk_id, generation_id)` ensures an active generation always belongs to its declared logical chunk.
 
 ### `chunk_generations`
-- **PK:** `generation_id TEXT PRIMARY KEY`
+- **PK:** `generation_id TEXT PRIMARY KEY` (UUIDv4)
+- **Unique:** `UNIQUE(chunk_id, generation_id)` (enables composite FK enforcement from manifests and `chunks`)
 - **FK:** `chunk_id TEXT NOT NULL REFERENCES chunks(chunk_id)`
-- **Columns:** `envelope_version INTEGER NOT NULL`, `payload_digest TEXT NOT NULL`, `payload_length INTEGER NOT NULL`, `state TEXT NOT NULL` (`CREATING | ACTIVE | DELETING | DELETED`), `created_at TEXT NOT NULL`, `marked_deleting_at TEXT`.
+- **Columns:** `envelope_version INTEGER NOT NULL`, `payload_digest TEXT` (nullable while `CREATING`), `payload_length INTEGER` (nullable while `CREATING`), `state TEXT NOT NULL` (`CREATING | ACTIVE | DELETING | DELETED`), `created_at TEXT NOT NULL`, `marked_deleting_at TEXT`.
+- **Check:** `CHECK (state != 'ACTIVE' OR (payload_digest IS NOT NULL AND payload_length IS NOT NULL))` — prevents impossible non-null requirements during `CREATING` while guaranteeing completeness once `ACTIVE`.
 - **Indexes:** `idx_gen_chunk (chunk_id, state)`.
 
 ### `file_chunks` (Ordered Manifest)
 - **PK:** `PRIMARY KEY (file_id, chunk_index)`
-- **FKs:** `file_id TEXT NOT NULL REFERENCES files(file_id)`, `chunk_id TEXT NOT NULL REFERENCES chunks(chunk_id)`, `generation_id TEXT NOT NULL REFERENCES chunk_generations(generation_id)`
-- **Columns:** `plaintext_offset INTEGER NOT NULL`, `plaintext_length INTEGER NOT NULL`.
+- **FKs:** `file_id TEXT NOT NULL REFERENCES files(file_id)`, `FOREIGN KEY (chunk_id, generation_id) REFERENCES chunk_generations(chunk_id, generation_id)` (prevents a manifest from pairing a logical chunk with an unrelated physical generation).
+- **Columns:** `chunk_id TEXT NOT NULL`, `generation_id TEXT NOT NULL`, `plaintext_offset INTEGER NOT NULL`, `plaintext_length INTEGER NOT NULL`.
 - **Notes:** Repeated identical chunks in one file have distinct `chunk_index` values and are fully supported.
-- **Indexes:** `idx_file_chunks_gen (generation_id)` (critical for GC reference checks).
+- **Indexes:** `idx_file_chunks_gen (generation_id)`.
 
 ### `upload_chunks` (Staging / Pinning)
 - **PK:** `PRIMARY KEY (upload_id, chunk_index)`
-- **FKs:** `upload_id TEXT NOT NULL REFERENCES uploads(upload_id) ON DELETE CASCADE`, `chunk_id TEXT NOT NULL REFERENCES chunks(chunk_id)`, `generation_id TEXT NOT NULL REFERENCES chunk_generations(generation_id)`
+- **FKs:** `upload_id TEXT NOT NULL REFERENCES uploads(upload_id) ON DELETE CASCADE`, `FOREIGN KEY (chunk_id, generation_id) REFERENCES chunk_generations(chunk_id, generation_id)`.
+- **Columns:** `chunk_id TEXT NOT NULL`, `generation_id TEXT NOT NULL`.
 - **Notes:** Pins referenced generations while an upload is in progress so GC cannot touch them.
 
 ### `chunk_replicas`
@@ -110,7 +114,7 @@ MeshDrive **does not rely on manually incremented/decremented reference counters
 ## 4. SQLite Operational Configuration & Transaction Boundaries
 
 - **Journal Mode:** `PRAGMA journal_mode = WAL;`
-- **Synchronous:** `PRAGMA synchronous = NORMAL;` (or `FULL` if strict power-loss durability is prioritized over write latency; configurable, default `NORMAL` with WAL).
+- **Synchronous (Durable Default):** `PRAGMA synchronous = FULL;` in WAL mode so committed manifests and claims are synced across transactions (accepting higher commit fsync latency for stronger power-loss durability). A development/benchmark `NORMAL` profile may be configured explicitly, but is never the production default. No SQLite setting protects against all hardware or filesystem failures.
 - **Foreign Keys:** `PRAGMA foreign_keys = ON;` on every connection.
 - **Busy Handling:** `PRAGMA busy_timeout = 5000;` + single-writer or small pool (e.g., 1 writer / bounded readers) to minimize `SQLITE_BUSY`.
 - **Transaction Boundary Rule:** **Never hold a SQLite write transaction open across an HTTP call to a storage node.** Every remote operation uses a `claim/reserve -> release DB lock -> HTTP I/O -> update state` pattern.

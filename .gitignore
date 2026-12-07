@@ -1,0 +1,33 @@
+# Rust build artifacts (keep Cargo.lock tracked)
+/target/
+**/*.rs.bk
+
+# Frontend (future Phase 9)
+/apps/web/node_modules/
+/apps/web/dist/
+
+# Local databases, storage volumes, and temporary files
+*.db
+*.sqlite
+*.sqlite3
+*.db-wal
+*.db-shm
+*.mchk
+*.part
+/data/
+/volumes/
+
+# Secrets and local private configs
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+credentials.toml
+coordinator.lock
+
+# Editor / OS files
+.DS_Store
+.idea/
+.vscode/
+*.swp

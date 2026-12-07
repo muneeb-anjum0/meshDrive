@@ -43,6 +43,7 @@
 - [ADR-0007: HTTP Internal Node Protocol](adr/0007-http-node-protocol.md)
 - [ADR-0008: Crash Consistency & Capacity Reservations](adr/0008-crash-consistency-and-capacity-reservations.md)
 - [ADR-0009: Logical Deletion & Generation-Aware Safe GC](adr/0009-generation-aware-safe-gc.md)
+- [ADR-0010: Phase 1 Architectural Corrections](adr/0010-phase-01-architecture-corrections.md)
 
 ## Phase Reports
 - [Phase 0 Completion Report](phases/phase-00-report.md)

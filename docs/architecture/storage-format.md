@@ -2,15 +2,20 @@
 
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
-## 1. Identity Hierarchy
+## 1. Identity Hierarchy & Exact Representations
 
 MeshDrive strictly separates five distinct concepts that must never be conflated:
 
 1. **Plaintext Content Identity (`PlaintextDigest`):** 32-byte BLAKE3 hash of raw plaintext chunk bytes (0..4 MiB). Used for deduplication lookup and end-to-end plaintext verification on download.
-2. **Canonical Logical Chunk (`ChunkId`):** Metadata record uniquely keyed by `PlaintextDigest`.
-3. **Physical Chunk Generation (`ChunkGenerationId`):** A specific, immutable encrypted instantiation of a `ChunkId`. If a chunk is deleted and later re-uploaded, it receives a **new** `ChunkGenerationId` so stale delete requests targeting an older generation cannot delete newly uploaded data.
-4. **Encrypted Payload Identity (`PayloadDigest`):** 32-byte BLAKE3 hash of the entire serialized encrypted envelope. Stored in coordinator metadata and used by storage nodes for local integrity scrubbing without needing the decryption key.
+2. **Canonical Logical Chunk (`ChunkId`):** `UUIDv4` identifying the logical metadata record in SQLite. **Never** interchangeable with `PlaintextDigest`.
+3. **Physical Chunk Generation (`ChunkGenerationId`):** `UUIDv4` identifying a specific, immutable encrypted instantiation of a `ChunkId`.
+4. **Encrypted Payload Identity (`PayloadDigest`):** 32-byte BLAKE3 hash of the entire serialized encrypted envelope. Used by storage nodes for local integrity scrubbing without needing the decryption key.
 5. **Replica Identity (`(ChunkGenerationId, NodeId)`):** A physical copy of a specific generation stored on a specific node.
+
+| Type | Internal Rust | SQLite Encoding | JSON / CLI Encoding | Filesystem / AAD |
+|---|---|---|---|---|
+| `FileId`, `UploadId`, `NodeId`, `ChunkId`, `ChunkGenerationId` | Distinct `Uuid` (UUIDv4) newtypes | Lowercase hyphenated `TEXT` | Lowercase hyphenated UUID string (strictly validated) | `ChunkGenerationId`: `<2-hex>/<uuid>.mchk`; AAD: 16-byte raw `ChunkId` + `ChunkGenerationId` |
+| `PlaintextDigest`, `PayloadDigest` | Distinct `[u8; 32]` newtypes | 64-char lowercase hex `TEXT` | 64-char lowercase hex string (rejects wrong len/case/chars) | AAD: 32-byte raw `PlaintextDigest` |
 
 ```text
 Plaintext Bytes (<= 4 MiB)
@@ -75,10 +80,13 @@ All multi-byte integers are **little-endian**.
 Each storage node stores only opaque encrypted envelopes under `<storage_root>/`:
 - **Active chunks:** `<storage_root>/chunks/<first_2_hex_of_gen_id>/<generation_id>.mchk`
 - **Staging temp files:** `<storage_root>/tmp/<generation_id>.<request_id>.tmp` (same filesystem as `chunks/` so `rename` is atomic).
-- **Atomic Write Protocol:**
+- **Atomic No-Replace Publication Protocol (Safe Rust):**
   1. Verify node quota allows `content_length` bytes.
-  2. Stream body to `tmp/` while computing BLAKE3 (`PayloadDigest`) and enforcing `content_length`.
+  2. Stream body to `tmp/<generation_id>.<request_id>.tmp` while computing BLAKE3 (`PayloadDigest`) and enforcing `content_length`.
   3. Verify computed `PayloadDigest` matches `X-MeshDrive-Payload-Digest` header.
-  4. `sync_all()` on the temp file.
-  5. If `<generation_id>.mchk` already exists: compare its `PayloadDigest`—return `200 OK` (idempotent) if identical, or `409 Conflict` if different (never overwrite).
-  6. Atomically `rename` temp file to `chunks/.../<generation_id>.mchk` and `sync_all()` parent directory.
+  4. Call `sync_all()` on the temp file.
+  5. **Atomic no-clobber publish via `std::fs::hard_link(&tmp_path, &dest_path)`** on the same filesystem (`link(2)` fails atomically with `AlreadyExists` if `dest_path` already exists, never overwriting it, and requires zero `unsafe` code).
+  6. If `hard_link` returns `AlreadyExists`: open the existing `dest_path`, compute its `PayloadDigest`, and remove `tmp_path` (never touching `dest_path`). Return `200 OK` if digests match (idempotent), or `409 Conflict` if they differ.
+  7. On successful `hard_link`: remove `tmp_path` and call `sync_all()` on the destination parent directory.
+- **Durability Distinction:** File + directory `sync_all()` protects against process crashes; power-loss durability additionally depends on the underlying Linux filesystem and storage hardware honoring flush barriers.
+- **Future Verification (Phase 2 & 4):** Concurrent conflicting `PUT`s for the same `ChunkGenerationId` with different payloads must yield exactly one `201 Created` and one `409 Conflict` without corrupting the published file.

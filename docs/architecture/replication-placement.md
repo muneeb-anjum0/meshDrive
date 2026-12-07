@@ -30,15 +30,20 @@ For a chunk of `payload_length` bytes requiring `K` new replicas:
 stateDiagram-v2
     [*] --> RESERVED : DB row inserted before HTTP PUT
     RESERVED --> IN_FLIGHT : HTTP PUT started
-    IN_FLIGHT --> CONFIRMED : Node 200/201 OK
+    IN_FLIGHT --> CONFIRMED : Node 200/201 OK (held until next health obs)
     IN_FLIGHT --> UNCERTAIN : Network timeout / Coordinator crash
     RESERVED --> RELEASED : Upload aborted before PUT
+    CONFIRMED --> RELEASED : NodeHealth observed_at > confirmed_at
     UNCERTAIN --> CONFIRMED : Reconciled via HEAD/exists
-    UNCERTAIN --> RELEASED : Confirmed absent on node
+    UNCERTAIN --> RELEASED : Conservative expiry / node tombstone confirmed
 ```
 
+- **Preventing Double-Allocation & Double-Counting:** When a `PUT` is acknowledged (`CONFIRMED`), the reservation is **not** immediately `RELEASED`—it remains counted against `allocatable_bytes` until a fresher `node_health` observation (`observed_at > confirmed_at`) reflects the new `managed_used_bytes`. This prevents allocating the same physical space twice in the window between write ack and health poll, while avoiding permanent double-counting.
+- **Ambiguous `HEAD` Responses:** A remote `HEAD` returning `404` does not prove a delayed `PUT` cannot still arrive. `UNCERTAIN` reservations remain held until a bounded operation expiry window elapses (or the node records a tombstone for that `generation_id`).
+- **Checked Arithmetic:** All capacity calculations use `checked_add`/`checked_sub` (or explicitly justified `saturating_sub` for display-only available capacity) so unsigned underflow never produces fictitious capacity.
 - **Allocatable Bytes Formula (Coordinator):**
-  `allocatable_bytes = min(configured_quota_bytes, physical_free_bytes + managed_used_bytes) - managed_used_bytes - sum(active_reservations WHERE state IN ('RESERVED', 'IN_FLIGHT', 'UNCERTAIN'))`
+  `allocatable_bytes = configured_quota_bytes.min(physical_free_bytes.saturating_add(managed_used_bytes)).saturating_sub(managed_used_bytes).saturating_sub(active_reservations_bytes)`
+  where `active_reservations_bytes` sums `RESERVED`, `IN_FLIGHT`, `UNCERTAIN`, and un-absorbed `CONFIRMED` reservations.
 - **Node-Side Independent Enforcement:** Storage nodes enforce `managed_used_bytes + incoming_bytes <= configured_quota_bytes` and check `statvfs` free space on every `PUT`, returning `507 Insufficient Storage` if exceeded.
 
 ---
