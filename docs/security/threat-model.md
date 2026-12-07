@@ -1,0 +1,34 @@
+# Security Architecture & Threat Model
+
+> **Status:** Phase 0 Architecture Specification (Pre-Implementation).
+
+## 1. Authentication & Transport Boundaries
+
+- **Single-Administrator Model:** One admin credential/identity governs `/api/v1/`.
+  - **CLI:** Reads token from `~/.config/meshdrive/credentials.toml` (`0600` permissions) or `MESHDRIVE_TOKEN` env var (never CLI flags, avoiding `ps` leakage).
+  - **Web UI:** Same-origin `HttpOnly; SameSite=Lax` session cookie (`Secure` when HTTPS is enabled) + `X-CSRF-Token` header on mutations. Vite dev server proxies `/api` to the coordinator so same-origin semantics hold in development.
+  - **Storage Nodes:** Distinct per-node bearer tokens stored hashed (e.g., Argon2id or SHA-256 of high-entropy 256-bit random token) on the node and coordinator.
+- **Network Transport:** Coordinator binds `127.0.0.1` by default. Multi-machine LAN deployments require TLS (reverse proxy or native `rustls`) for both `/api/v1/` and `/internal/v1/`.
+- **Secret Redaction:** `tracing` layers and `Debug` impls redact tokens, cookies, and keys (`[REDACTED]`).
+
+---
+
+## 2. Structured Threat Model
+
+| Threat | Asset | Trust Boundary | Impact | Mitigation | Residual Risk / Verification |
+|---|---|---|---|---|---|
+| **Unauthorized API Access** | Files, cluster control | Client ↔ Coordinator | Data theft/destruction | Bearer token / `HttpOnly` session + login rate-limit | Single-admin compromise = full access; Phase 11 auth tests |
+| **Malicious / Path-Traversal Input** | Host filesystem | Client ↔ Coordinator | Arbitrary file read/write | Strict filename validation; physical paths use `generation_id` UUIDs only | Phase 11 security tests |
+| **Compromised Storage Node** | Encrypted chunks | Coordinator ↔ Node | Tampering, lying about capacity | AEAD + `PayloadDigest` + `PlaintextDigest` verify on read; node has no key | Node can withhold/delete its own replicas (mitigated by `RF=2`); Phase 11 |
+| **Compromised Coordinator** | Keys, SQLite, plaintext | Trusted core | **Full system compromise** | **Explicitly out of scope (trusted in MVP)** | Documented MVP limitation |
+| **Network Interception** | Tokens, plaintext in transit | Client/Node ↔ Coord | Eavesdropping / MITM | TLS required for LAN; localhost default | Misconfigured plain HTTP on LAN; Phase 13 docs |
+| **Payload Tampering** | Stored `.mchk` files | Node disk | Silent data corruption | BLAKE3 `PayloadDigest` + XChaCha20-Poly1305 tag + AAD | Phase 6 & 11 fault injection |
+| **Credential / Backup Theft** | `master.key`, SQLite DB | Host filesystem | Offline decryption / metadata leak | `0600` file permissions; keys excluded from Git & UI | Host root compromise; Phase 10 backup docs |
+| **Metadata Plaintext-Hash Leak** | `chunks.plaintext_digest` | Coordinator DB | Reveals chunk equality across files | Acknowledged in §13; DB protected by host OS permissions | Inherent to cluster-wide dedup |
+| **Symlink Abuse on Node** | Host filesystem | Node ↔ Local disk | Escape from storage root | Dedicated root, UUID filenames, `O_NOFOLLOW` / canonicalize check | Phase 11 security tests |
+| **Storage / Resource Exhaustion** | Disk, RAM, FDs | Client ↔ Coord ↔ Node | DoS / ENOSPC | Body limits, 4 MiB streaming, semaphores, reservations, node quota `507` | Phase 11 & 12 stress tests |
+| **Replay / Duplicate Upload** | File state | Client ↔ Coordinator | Duplicate files | `Idempotency-Key` + unique active filenames | Phase 3 & 5 tests |
+| **SSRF via Node Enrollment** | Internal LAN services | Admin → Coord → Network | Probing internal endpoints | Admin-only enrollment, URL validation, HTTP redirects disabled | Phase 4 & 11 tests |
+| **CSRF / XSS** | Browser session | Browser ↔ Web UI | Unauthorized actions | `HttpOnly` + `SameSite=Lax` + `X-CSRF-Token`; React escaping + CSP | Phase 9 & 11 tests |
+| **Unsafe GC / Maintenance** | Chunk generations | Admin → Coord → Node | Accidental data loss | Dry-run plan, `--confirm`, `DELETING` tombstone, `ChunkGenerationId` | Phase 7 & 11 tests |
+| **Encryption Key Loss** | `master.key` | Host operations | Permanent data loss | Explicit backup/restore procedures & warnings | Operational discipline (MVP limitation) |
