@@ -1,0 +1,31 @@
+# Testing & Benchmarking Strategy
+
+> **Status:** Phase 0 Architecture Specification (Pre-Implementation).
+
+## 1. Test Pyramid & Invariant Traceability
+
+| Invariant | Verification Method | Earliest Phase |
+|---|---|---|
+| **INV-001** Manifest Integrity | Unit + SQLite migration/commit tests | Phase 2, 3 |
+| **INV-002** Replica Uniqueness | Placement unit tests + property-based tests | Phase 5 |
+| **INV-003** Commit Safety | Upload failure injection before commit | Phase 3, 5 |
+| **INV-004** Immutable Payloads | Conflicting `PUT` → `409 Conflict` test | Phase 2, 4 |
+| **INV-005** Integrity Verification | Bit-flip tamper test on `.mchk` file | Phase 2, 6 |
+| **INV-006** Safe Reclamation | Concurrent GC vs re-upload & active download tests | Phase 7, 11 |
+| **INV-007** Bounded Resources | Large-file streaming memory/concurrency cap tests | Phase 2, 11 |
+| **INV-008** Secret Isolation | Node request inspection + log redaction tests | Phase 6, 11 |
+| **INV-009** Interface Parity | CLI & Playwright E2E tests against live coordinator | Phase 8, 9 |
+| **INV-010** Capacity Safety | Concurrent placement & `507` quota tests | Phase 5, 11 |
+| **INV-011** No Silent Downgrade | Upload with `< RF` healthy nodes fails | Phase 5 |
+| **INV-012** Singleton Coordinator | Double-start `flock` rejection test | Phase 3, 10 |
+
+- **Property-Based Tests:** Chunking + reconstruction round-trip; manifest order preservation; placement never selects duplicate `NodeId`; modified ciphertext always fails AEAD decryption.
+- **Deterministic Synchronization:** Tests must use barriers, channels, or explicit state polling—never arbitrary `sleep()` calls as primary synchronization.
+
+---
+
+## 2. Benchmarking Methodology (Phase 12)
+
+- **Workloads:** Empty files, many small files (1–64 KiB), large files (100 MiB–1 GiB), random vs highly duplicated datasets, concurrent uploads/downloads, and repair under foreground load.
+- **Metrics:** Throughput (MiB/s), P50/P99 latency, peak RSS memory, CPU %, dedup ratio, replication overhead, failure detection time, and repair duration.
+- **Baseline-First Rule:** Measure baseline → profile bottleneck → change one variable → re-measure. Always record OS, CPU, disk, Rust toolchain, build profile (`--release`), chunk size, `RF`, and explicitly label single-disk Docker results.

@@ -1,0 +1,48 @@
+# MeshDrive Documentation Index
+
+> **Project Status:** Phase 0 — Architecture & Engineering Specification Complete (Pre-Implementation).
+
+## Product & Roadmap
+- [Product Requirements & MVP Scope](product/requirements.md)
+- [Implementation Roadmap & Known Limitations](roadmap.md)
+
+## Architecture
+- [System Architecture Overview](architecture/overview.md)
+- [Domain Model](architecture/domain-model.md)
+- [Metadata Database Design (SQLite)](architecture/metadata-model.md)
+- [Storage Format & Encryption](architecture/storage-format.md)
+- [Upload Pipeline & Concurrent Deduplication](architecture/upload-pipeline.md)
+- [Download Pipeline](architecture/download-pipeline.md)
+- [Replication, Placement & Capacity Accounting](architecture/replication-placement.md)
+- [Node Lifecycle, Repair & Safe GC](architecture/recovery-repair.md)
+- [Consistency, Durability & Availability Model](architecture/consistency-durability.md)
+- [Formal System Invariants](architecture/invariants.md)
+- [Failure Model & Matrix](architecture/failure-model.md)
+
+## APIs, Security & Interfaces
+- [Client REST API (`/api/v1/`)](api/client-api.md)
+- [Internal Node Protocol (`/internal/v1/`)](api/node-protocol.md)
+- [Security Architecture & Threat Model](security/threat-model.md)
+- [CLI Design (`meshdrive`)](interfaces/cli-design.md)
+- [Web UI Design & Feature Parity](interfaces/web-ui-design.md)
+
+## Development, Deployment & Testing
+- [Environment & Phase 1 Setup Plan](development/environment.md)
+- [Repository & Cargo Workspace Architecture](development/repository-structure.md)
+- [Technology Stack & Workflow](development/technology-stack.md)
+- [Deployment Architecture](deployment/deployment-model.md)
+- [Testing & Benchmarking Strategy](testing/test-strategy.md)
+
+## Architectural Decision Records (ADRs)
+- [ADR-0001: Rust & 7-Crate Workspace](adr/0001-rust-and-workspace-structure.md)
+- [ADR-0002: Centralized Coordinator, SQLite & Singleton Lock](adr/0002-centralized-coordinator-and-sqlite.md)
+- [ADR-0003: Shared Versioned API & Auth Boundaries](adr/0003-shared-api-for-cli-and-ui.md)
+- [ADR-0004: Fixed-Size Chunking & Immutable Generations](adr/0004-fixed-size-chunking-and-generations.md)
+- [ADR-0005: Replication (RF=2) Before Erasure Coding](adr/0005-replication-before-erasure-coding.md)
+- [ADR-0006: Authenticated Chunk Encryption (XChaCha20-Poly1305)](adr/0006-authenticated-chunk-encryption.md)
+- [ADR-0007: HTTP Internal Node Protocol](adr/0007-http-node-protocol.md)
+- [ADR-0008: Crash Consistency & Capacity Reservations](adr/0008-crash-consistency-and-capacity-reservations.md)
+- [ADR-0009: Logical Deletion & Generation-Aware Safe GC](adr/0009-generation-aware-safe-gc.md)
+
+## Phase Reports
+- [Phase 0 Completion Report](phases/phase-00-report.md)
