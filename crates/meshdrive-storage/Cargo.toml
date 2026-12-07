@@ -1,0 +1,13 @@
+[package]
+name = "meshdrive-storage"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Local immutable chunk storage engine boundary for MeshDrive (implemented in Phase 2)"
+
+[lints]
+workspace = true
+
+[dependencies]
+meshdrive-core = { path = "../meshdrive-core" }
+thiserror.workspace = true

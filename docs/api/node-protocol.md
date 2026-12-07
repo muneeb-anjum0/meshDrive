@@ -4,7 +4,10 @@
 
 ## 1. Security & Transport Rules
 
-- **Authentication:** Every `/internal/v1/*` request (except optional unauthenticated `/internal/v1/health` if isolated, though authenticated is preferred—**MVP:** all `/internal/v1/*` routes require `Authorization: Bearer <node_token>`).
+- **Authentication & Credential Ownership:**
+  - **Coordinator (Caller):** Must possess and send the actual outbound high-entropy 256-bit bearer token (`Authorization: Bearer <node_token>`), stored in a `0600` coordinator secrets store and redacted in all logs/`Debug` impls.
+  - **Storage Node (Receiver):** Stores a **SHA-256 verifier** of the high-entropy random token (not a plaintext copy) and validates incoming tokens using constant-time comparison (`subtle::ConstantTimeEq`).
+  - **Provisioning, Rotation & Revocation:** Tokens are generated securely at node enrollment; rotation updates the node's verifier (with optional dual-verifier window) then the coordinator's outbound secret; revocation removes the verifier on the node.
 - **SSRF & Redirect Protection:**
   - Only an authenticated admin can enroll node endpoints.
   - Coordinator validates `endpoint_url` scheme (`http://` on private/localhost dev, `https://` required for non-loopback LAN).

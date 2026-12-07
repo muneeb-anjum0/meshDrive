@@ -69,11 +69,13 @@ stateDiagram-v2
 
 When Upload A and Upload B encounter the same `PlaintextDigest` simultaneously:
 
-1. **Atomic Claim in SQLite:** Inside a short transaction, each upload executes `INSERT INTO chunks (chunk_id, plaintext_digest, ..., state) VALUES (?, ?, ..., 'CREATING') ON CONFLICT(plaintext_digest) DO NOTHING`, then reads the `chunks` row.
-2. **Winner (Creator):** The upload whose `chunk_id` matches (or that inserted `CREATING`) owns creating the `ChunkGeneration`, encrypting once, writing `RF` replicas, and updating `chunks.state = 'ACTIVE'` with `active_generation_id`.
-3. **Follower (Coalescing):** If Upload B sees `state = 'CREATING'`, it waits on an in-process `tokio::sync::Notify` keyed by `PlaintextDigest` (with a bounded timeout) until Upload A promotes the chunk to `ACTIVE` or marks it `FAILED`/deletes the stale claim. If Upload A fails or crashes, the stale `CREATING` claim is cleared and Upload B retries the claim.
-4. **Ignoring Reclaiming Chunks:** If `chunks.state` is `DELETING` or `RETIRED`, deduplication **never** reuses it; a new `ChunkGeneration` is created (see [Recovery & Safe GC](recovery-repair.md)).
-5. **Process Crash Safety:** Because `CREATING` is persisted in SQLite, if the coordinator crashes mid-creation, startup reconciliation removes unreferenced `CREATING` claims and aborts interrupted uploads.
+1. **Persisted Creation Claim in SQLite:** Inside a short transaction, each upload attempts to claim an unknown chunk by inserting `chunks` with `state = 'CREATING'`, `claim_upload_id`, `claim_attempt_id` (UUIDv4), `expected_generation_id` (UUIDv4), and `claim_expires_at`, alongside a `CREATING` row in `chunk_generations` (`payload_digest = NULL`, `payload_length = NULL`).
+2. **Winner (Creator):** The upload whose `claim_attempt_id` matches the persisted claim owns encrypting the chunk, writing `RF` replicas, and executing a **conditional transition**:
+   `UPDATE chunks SET state='ACTIVE', active_generation_id=? ... WHERE chunk_id=? AND state='CREATING' AND claim_attempt_id=? AND expected_generation_id=?`
+   A stale or timed-out creator whose claim was replaced **cannot** publish a canonical generation.
+3. **Follower (Lost-Wakeup-Safe Coalescing):** If Upload B sees `state = 'CREATING'`, it registers a `tokio::sync::Notify` listener **before** re-checking SQLite (preventing missed notifications), then awaits notification or bounded poll timeout.
+4. **Expired / Interrupted Claims:** If `claim_expires_at` passes or the coordinator restarts, a new uploader (or startup reconciler) atomically replaces the stale `claim_attempt_id` and `expected_generation_id` in SQLite.
+5. **Ignoring Reclaiming Chunks:** If `chunks.state` is `DELETING` or `RETIRED`, deduplication **never** reuses it; a new `ChunkGenerationId` is created.
 
 ---
 
