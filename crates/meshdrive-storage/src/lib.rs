@@ -1,14 +1,15 @@
-//! Package boundary for MeshDrive's local immutable chunk storage engine.
-//!
-//! Implementation is scheduled for Phase 2 (streaming chunking, BLAKE3 hashing,
-//! atomic no-replace `hard_link` publication, and integrity verification).
+//! Local immutable chunk storage engine, integrity verification, and Phase 2 development
+//! ingest/reconstruction adapter.
 
-use thiserror::Error;
+pub mod development;
+pub mod error;
+pub mod layout;
+pub mod store;
 
-/// Placeholder error boundary for local storage operations introduced in Phase 2.
-#[derive(Debug, Error)]
-pub enum StorageError {
-    /// Underlying core domain error.
-    #[error(transparent)]
-    Core(#[from] meshdrive_core::CoreError),
-}
+pub use development::{
+    CanonicalDevChunk, DEV_PAYLOAD_HEADER_LEN, DEV_PAYLOAD_MAGIC, DevDeduplicationIndex,
+    IngestResult, LocalDevEngine, decode_dev_payload, encode_dev_payload,
+};
+pub use error::StorageError;
+pub use layout::{StorageLayout, StorageNamespace};
+pub use store::{FaultPoint, LocalPayloadStore, PayloadMetadata, PutOutcome};

@@ -7,9 +7,25 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
-use uuid::{Uuid, Version};
+use uuid::{Uuid, Variant, Version};
 
 use crate::error::CoreError;
+
+fn validate_uuid_v4(uuid: Uuid, kind: &'static str) -> Result<Uuid, CoreError> {
+    if uuid.get_version() != Some(Version::Random) {
+        return Err(CoreError::InvalidIdentifier {
+            kind,
+            reason: "must be UUIDv4",
+        });
+    }
+    if uuid.get_variant() != Variant::RFC4122 {
+        return Err(CoreError::InvalidIdentifier {
+            kind,
+            reason: "must have RFC 4122 variant",
+        });
+    }
+    Ok(uuid)
+}
 
 fn parse_strict_uuid_v4(s: &str, kind: &'static str) -> Result<Uuid, CoreError> {
     if s.len() != 36
@@ -26,13 +42,7 @@ fn parse_strict_uuid_v4(s: &str, kind: &'static str) -> Result<Uuid, CoreError> 
         kind,
         reason: "malformed UUID syntax",
     })?;
-    if uuid.get_version() != Some(Version::Random) {
-        return Err(CoreError::InvalidIdentifier {
-            kind,
-            reason: "must be UUIDv4",
-        });
-    }
-    Ok(uuid)
+    validate_uuid_v4(uuid, kind)
 }
 
 macro_rules! define_uuid_id {
@@ -48,15 +58,9 @@ macro_rules! define_uuid_id {
                 Self(Uuid::new_v4())
             }
 
-            /// Wraps an existing [`Uuid`], verifying that it is UUIDv4.
+            /// Wraps an existing [`Uuid`], verifying that it is RFC 4122 UUIDv4.
             pub fn from_uuid(uuid: Uuid) -> Result<Self, CoreError> {
-                if uuid.get_version() != Some(Version::Random) {
-                    return Err(CoreError::InvalidIdentifier {
-                        kind: stringify!($name),
-                        reason: "must be UUIDv4",
-                    });
-                }
-                Ok(Self(uuid))
+                validate_uuid_v4(uuid, stringify!($name)).map(Self)
             }
 
             /// Returns the underlying [`Uuid`].
@@ -169,8 +173,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_v4_from_uuid() {
+    fn rejects_non_v4_or_non_rfc4122_variant_from_uuid() {
         let nil = Uuid::nil();
         assert!(ChunkGenerationId::from_uuid(nil).is_err());
+
+        // Version 4 bits set ('4'), but NCS variant ('0' instead of '8'/'9'/'a'/'b')
+        let bad_variant = "11111111-1111-4111-0111-111111111111";
+        assert!(bad_variant.parse::<FileId>().is_err());
+        let raw = Uuid::parse_str(bad_variant).unwrap();
+        assert!(FileId::from_uuid(raw).is_err());
     }
 }

@@ -2,8 +2,10 @@
 
 **MeshDrive** is a self-hosted distributed storage engine written in Rust that pools spare storage across multiple independent computers into a single logical storage layer.
 
-> **Current Project Status:** **Phase 1 (Engineering Foundation — In Progress / Verified Workspace).**
-> The Phase 0 architectural specification is complete, and the foundational Rust workspace (`meshdrive-core`, `meshdrive-protocol`, `meshdrive-storage` boundary) is implemented with validated domain primitives, configuration, structured logging, and CI. Storage engine, coordinator, node daemon, CLI, and Web UI are **planned** and not yet implemented.
+> **Current Project Status:** **Phase 2 (Local Storage Engine — Implemented & Verified).**
+> Streaming 4 MiB chunking, BLAKE3 hashing, validated ordered manifests, atomic no-replace (`hard_link`) payload persistence, scoped session deduplication, integrity verification, and verified file reconstruction are implemented and tested.
+>
+> **Not Yet Implemented:** Distributed storage nodes, persistent SQLite metadata, replication, XChaCha20-Poly1305 encryption, full CLI, and React Web UI are **not implemented yet**. Phase 2 development payloads (`MDDEV01\0`) are **unencrypted** and must **not** be used for sensitive data.
 
 ---
 
@@ -18,19 +20,21 @@ Storage across personal machines and homelab nodes is fragmented—users manuall
 - **Reliability & Recovery:** Crash-safe SQLite metadata (WAL), persisted capacity reservations, fallback replica retrieval, corruption detection, bounded background repair, and conservative generation-aware garbage collection.
 - **Dual Interfaces:** A Rust CLI (`meshdrive`) and a React + TypeScript Web UI consuming the exact same `/api/v1/` coordinator REST API.
 
-## Implemented Workspace Foundation (Phase 1)
+## Implemented Local Storage Architecture (Phase 2)
 
 ```mermaid
-flowchart BT
-    CORE["meshdrive-core<br/>(IDs, Digests, ByteCount, RF, Config, Logging)"]
-    PROTO["meshdrive-protocol<br/>(ProtocolVersion, ErrorCode, ErrorResponse)"]
-    STORAGE["meshdrive-storage<br/>(Phase 2 Storage Boundary)"]
-
-    PROTO --> CORE
-    STORAGE --> CORE
+flowchart LR
+    IN["Byte Stream (Read)"] --> CHUNK["stream_chunks (<= 4 MiB)"]
+    CHUNK --> HASH["BLAKE3 Plaintext & File Digest"]
+    HASH --> DEDUP["Session DevDeduplicationIndex"]
+    DEDUP -->|"New"| DEV["MDDEV01\\0 Payload"]
+    DEV --> STORE["LocalPayloadStore (hard_link + sync_all)"]
+    DEDUP -->|"Hit (verified)"| MAN["FileManifestBuilder"]
+    STORE --> MAN
+    MAN --> REC["Verified Reconstruction"]
 ```
 
-### Build & Verification Commands
+### Build, Test & Local Demo Commands
 
 Prerequisites: Rust `1.100.1` (managed via `rust-toolchain.toml` with `rustfmt` and `clippy`).
 
@@ -40,9 +44,10 @@ cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --workspace --locked
+cargo run -p meshdrive-storage --example local_demo --locked
 ```
 
-## Planned Target Architecture (Phases 2–13)
+## Planned Target Architecture (Phases 3–13)
 
 ```mermaid
 flowchart TB
