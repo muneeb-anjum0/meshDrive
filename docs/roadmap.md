@@ -1,6 +1,6 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
-> **Status:** Phase 2 Complete (Phases 0–2 Done; Phase 3 Next).
+> **Status:** Phase 3 Complete (Phases 0-3 Done; Phase 4 Next).
 
 ## 1. Fourteen-Phase Roadmap
 
@@ -9,7 +9,7 @@
 | **0** | **Done** | Architecture & specifications | Spec review | Architecture, DB, crypto, API, UI/CLI, ADRs, failure matrix | 30 Phase-0 criteria met |
 | **1** | **Done** | Repo & Rust foundation | Rustup installed | Cargo workspace, lints, `rust-toolchain.toml`, logging, CI | `fmt`, `clippy`, `test` pass |
 | **2** | **Done** | Local chunk storage engine | Phase 1 | Streaming 4 MiB chunker, BLAKE3, atomic `hard_link` store, manifests | Exact reconstruction, tamper detected |
-| **3** | Coordinator & durable metadata | Phase 2 | SQLite WAL + migrations, `flock`, auth, `/api/v1/`, restart recovery | Metadata survives restart; constraints hold |
+| **3** | **Done** | Coordinator & durable metadata | Phase 2 | SQLite WAL + migrations, `flock`, auth, `/api/v1/`, restart recovery | Metadata survives restart; constraints hold |
 | **4** | Distributed storage nodes | Phase 3, Docker | `meshdrive-node` daemon, `/internal/v1/`, health poller, 3-node Compose | Remote write/read works; auth enforced |
 | **5** | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
 | **6** | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |

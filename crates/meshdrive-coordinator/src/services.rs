@@ -1,0 +1,742 @@
+//! Coordinator application services: validation, persistent deduplication,
+//! streaming upload ingestion, verified download streaming, and file verification.
+
+use std::collections::HashMap;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
+use meshdrive_core::{
+    ByteCount, ChunkGenerationId, ChunkId, ChunkSize, FileId, FileManifestBuilder,
+    IncrementalPlaintextHasher, PlaintextDigest, UploadId, hash_plaintext_chunk,
+};
+use meshdrive_protocol::{
+    FileInspectResponse, FileListResponse, FileMetadata, TransferListResponse, UploadStatus,
+    VerificationStatus, VerifyFileResponse,
+};
+use tokio::sync::{Notify, Semaphore};
+
+use crate::config::CoordinatorConfig;
+use crate::error::CoordinatorError;
+use crate::metadata::{ChunkResolution, IdempotencyLookup, MetadataRepository};
+use crate::storage::LocalPayloadAdapter;
+
+/// Maximum manifest entries returned by default in `GET /api/v1/files/{id}`.
+pub const DEFAULT_INSPECT_MANIFEST_LIMIT: u32 = 1_000;
+/// Maximum page size for list endpoints.
+pub const MAX_PAGE_LIMIT: u32 = 200;
+
+/// Test-only fault-injection boundaries for Phase 3 crash-consistency verification.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoordinatorFaultPoint {
+    BeforeUploadCreate,
+    AfterUploadCreate,
+    AfterClaimPersist,
+    BeforePayloadPublish,
+    AfterPayloadPublish,
+    BeforeGenActivate,
+    AfterGenActivate,
+    BeforeManifestStage,
+    AfterManifestStage,
+    BeforeFinalCommit,
+    AfterFinalCommit,
+}
+
+type FaultHook = Arc<dyn Fn(CoordinatorFaultPoint) -> Result<(), CoordinatorError> + Send + Sync>;
+
+/// Validates a logical filename against flat-namespace safety rules.
+pub fn validate_filename(name: &str) -> Result<String, CoordinatorError> {
+    if name.is_empty() {
+        return Err(CoordinatorError::InvalidInput(
+            "filename cannot be empty".to_owned(),
+        ));
+    }
+    if name.len() > 255 {
+        return Err(CoordinatorError::InvalidInput(
+            "filename exceeds 255 UTF-8 bytes".to_owned(),
+        ));
+    }
+    if name == "." || name == ".." {
+        return Err(CoordinatorError::InvalidInput(
+            "filename cannot be '.' or '..'".to_owned(),
+        ));
+    }
+    if name
+        .bytes()
+        .any(|b| b == 0 || b == b'/' || b == b'\\' || b < 0x20 || b == 0x7f)
+    {
+        return Err(CoordinatorError::InvalidInput(
+            "filename contains forbidden path separator or control character".to_owned(),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+/// Computes a canonical idempotency request fingerprint.
+#[must_use]
+pub fn compute_request_fingerprint(
+    file_name: &str,
+    expected_size: Option<ByteCount>,
+    expected_digest: Option<PlaintextDigest>,
+) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"meshdrive-upload-v1\0");
+    hasher.update(&(file_name.len() as u64).to_le_bytes());
+    hasher.update(file_name.as_bytes());
+    match expected_size {
+        Some(s) => {
+            hasher.update(&[1]);
+            hasher.update(&s.as_u64().to_le_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    match expected_digest {
+        Some(d) => {
+            hasher.update(&[1]);
+            hasher.update(d.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Core coordinator application services.
+#[derive(Clone)]
+pub struct CoordinatorServices {
+    repo: MetadataRepository,
+    storage: LocalPayloadAdapter,
+    chunk_size: ChunkSize,
+    max_upload_bytes: ByteCount,
+    claim_lease_secs: i64,
+    upload_permits: Arc<Semaphore>,
+    download_permits: Arc<Semaphore>,
+    claim_waiters: Arc<Mutex<HashMap<PlaintextDigest, Arc<Notify>>>>,
+    fault_hook: Option<FaultHook>,
+}
+
+impl std::fmt::Debug for CoordinatorServices {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoordinatorServices")
+            .field("chunk_size", &self.chunk_size)
+            .field("max_upload_bytes", &self.max_upload_bytes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl CoordinatorServices {
+    /// Constructs coordinator application services.
+    #[must_use]
+    pub fn new(
+        repo: MetadataRepository,
+        storage: LocalPayloadAdapter,
+        chunk_size: ChunkSize,
+        config: &CoordinatorConfig,
+    ) -> Self {
+        Self {
+            repo,
+            storage,
+            chunk_size,
+            max_upload_bytes: ByteCount::new(config.max_upload_bytes),
+            claim_lease_secs: config.claim_lease_secs,
+            upload_permits: Arc::new(Semaphore::new(config.max_concurrent_uploads)),
+            download_permits: Arc::new(Semaphore::new(config.max_concurrent_downloads)),
+            claim_waiters: Arc::new(Mutex::new(HashMap::new())),
+            fault_hook: None,
+        }
+    }
+
+    /// Installs a test-only fault-injection hook.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_fault_hook(mut self, hook: FaultHook) -> Self {
+        self.fault_hook = Some(hook);
+        self
+    }
+
+    fn check_fault(&self, point: CoordinatorFaultPoint) -> Result<(), CoordinatorError> {
+        if let Some(hook) = &self.fault_hook {
+            hook(point)?;
+        }
+        Ok(())
+    }
+
+    /// Returns the configured fixed [`ChunkSize`].
+    #[must_use]
+    pub const fn chunk_size(&self) -> ChunkSize {
+        self.chunk_size
+    }
+
+    /// Streams an upload body into persistent deduplicated chunks and commits the file atomically.
+    pub async fn ingest_upload<S, E>(
+        &self,
+        raw_file_name: &str,
+        idempotency_key: Option<&str>,
+        expected_size: Option<ByteCount>,
+        expected_digest: Option<PlaintextDigest>,
+        mut body_stream: S,
+    ) -> Result<(FileMetadata, bool), CoordinatorError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
+        let file_name = validate_filename(raw_file_name)?;
+        if let Some(exp) = expected_size
+            && exp > self.max_upload_bytes
+        {
+            return Err(CoordinatorError::PayloadTooLarge(format!(
+                "expected size {} exceeds maximum upload limit {}",
+                exp.as_u64(),
+                self.max_upload_bytes.as_u64()
+            )));
+        }
+
+        let _permit = self
+            .upload_permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                CoordinatorError::ServiceUnavailable(
+                    "maximum concurrent uploads reached; retry shortly".to_owned(),
+                )
+            })?;
+
+        self.check_fault(CoordinatorFaultPoint::BeforeUploadCreate)?;
+
+        let fingerprint = idempotency_key
+            .map(|_| compute_request_fingerprint(&file_name, expected_size, expected_digest));
+
+        let upload_id = match self
+            .repo
+            .begin_upload(
+                &file_name,
+                expected_size,
+                idempotency_key,
+                fingerprint.as_deref(),
+            )
+            .await?
+        {
+            IdempotencyLookup::AlreadyCommitted(meta) => return Ok((meta, false)),
+            IdempotencyLookup::InProgress(id) => {
+                return Err(CoordinatorError::IdempotencyConflict(format!(
+                    "upload {id} with this Idempotency-Key is currently in progress"
+                )));
+            }
+            IdempotencyLookup::StartedNew(id) => id,
+        };
+
+        self.check_fault(CoordinatorFaultPoint::AfterUploadCreate)?;
+
+        let result = self
+            .process_upload_stream(
+                upload_id,
+                &file_name,
+                expected_size,
+                expected_digest,
+                &mut body_stream,
+            )
+            .await;
+
+        match result {
+            Ok(meta) => Ok((meta, true)),
+            Err(err) => {
+                let (code, msg) = match &err {
+                    CoordinatorError::InvalidInput(m) => ("INVALID_INPUT", m.as_str()),
+                    CoordinatorError::PayloadTooLarge(m) => ("PAYLOAD_TOO_LARGE", m.as_str()),
+                    CoordinatorError::Conflict(m) => ("CONFLICT", m.as_str()),
+                    CoordinatorError::IntegrityFailure(m) => {
+                        ("CHUNK_INTEGRITY_FAILURE", m.as_str())
+                    }
+                    _ => ("UPLOAD_FAILED", "upload failed before commit"),
+                };
+                let _ = self
+                    .repo
+                    .mark_upload_terminal_failure(upload_id, "FAILED", code, msg)
+                    .await;
+                Err(err)
+            }
+        }
+    }
+
+    async fn process_upload_stream<S, E>(
+        &self,
+        upload_id: UploadId,
+        file_name: &str,
+        expected_size: Option<ByteCount>,
+        expected_digest: Option<PlaintextDigest>,
+        body_stream: &mut S,
+    ) -> Result<FileMetadata, CoordinatorError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
+        let file_id = FileId::new();
+        let mut manifest_builder = FileManifestBuilder::new(file_id, self.chunk_size);
+        let mut file_hasher = IncrementalPlaintextHasher::new();
+        let chunk_cap = self.chunk_size.as_usize();
+        let mut buf = Vec::with_capacity(chunk_cap);
+        let mut total_received = ByteCount::ZERO;
+        let mut chunk_index: u64 = 0;
+        let mut next_offset = ByteCount::ZERO;
+
+        while let Some(frame_res) = body_stream.next().await {
+            let frame = frame_res.map_err(|e| {
+                CoordinatorError::InvalidInput(format!("request stream error: {e}"))
+            })?;
+            if frame.is_empty() {
+                continue;
+            }
+
+            let mut slice = frame.as_ref();
+            while !slice.is_empty() {
+                let need = chunk_cap - buf.len();
+                let take = need.min(slice.len());
+                total_received = total_received.checked_add(ByteCount::new(take as u64))?;
+
+                if total_received > self.max_upload_bytes {
+                    return Err(CoordinatorError::PayloadTooLarge(format!(
+                        "upload exceeded maximum allowed {} bytes",
+                        self.max_upload_bytes.as_u64()
+                    )));
+                }
+                if let Some(exp) = expected_size
+                    && total_received > exp
+                {
+                    return Err(CoordinatorError::InvalidInput(
+                        "upload body exceeded declared X-Expected-Size".to_owned(),
+                    ));
+                }
+
+                buf.extend_from_slice(&slice[..take]);
+                slice = &slice[take..];
+
+                if buf.len() == chunk_cap {
+                    let chunk_bytes = std::mem::replace(&mut buf, Vec::with_capacity(chunk_cap));
+                    file_hasher.update(&chunk_bytes);
+                    let len = ByteCount::new(chunk_bytes.len() as u64);
+                    let (chunk_id, gen_id, p_digest) =
+                        self.persist_or_dedup_chunk(upload_id, chunk_bytes).await?;
+
+                    self.check_fault(CoordinatorFaultPoint::BeforeManifestStage)?;
+                    manifest_builder.push_chunk(len, p_digest, chunk_id, gen_id)?;
+                    self.repo
+                        .stage_upload_chunk(
+                            upload_id,
+                            chunk_index,
+                            chunk_id,
+                            gen_id,
+                            next_offset,
+                            len,
+                        )
+                        .await?;
+                    self.check_fault(CoordinatorFaultPoint::AfterManifestStage)?;
+
+                    next_offset = next_offset.checked_add(len)?;
+                    chunk_index = chunk_index.checked_add(1).ok_or_else(|| {
+                        CoordinatorError::Internal("chunk index overflow".to_owned())
+                    })?;
+                    self.repo
+                        .update_upload_progress(upload_id, next_offset)
+                        .await?;
+                }
+            }
+        }
+
+        if !buf.is_empty() {
+            file_hasher.update(&buf);
+            let len = ByteCount::new(buf.len() as u64);
+            let (chunk_id, gen_id, p_digest) = self.persist_or_dedup_chunk(upload_id, buf).await?;
+
+            self.check_fault(CoordinatorFaultPoint::BeforeManifestStage)?;
+            manifest_builder.push_chunk(len, p_digest, chunk_id, gen_id)?;
+            self.repo
+                .stage_upload_chunk(upload_id, chunk_index, chunk_id, gen_id, next_offset, len)
+                .await?;
+            self.check_fault(CoordinatorFaultPoint::AfterManifestStage)?;
+
+            next_offset = next_offset.checked_add(len)?;
+            self.repo
+                .update_upload_progress(upload_id, next_offset)
+                .await?;
+        }
+
+        if let Some(exp) = expected_size
+            && total_received != exp
+        {
+            return Err(CoordinatorError::InvalidInput(format!(
+                "upload size {} did not match declared X-Expected-Size {}",
+                total_received.as_u64(),
+                exp.as_u64()
+            )));
+        }
+
+        let file_digest = file_hasher.finalize();
+        if let Some(exp_digest) = expected_digest
+            && file_digest != exp_digest
+        {
+            return Err(CoordinatorError::InvalidInput(
+                "uploaded content digest did not match X-Expected-Digest".to_owned(),
+            ));
+        }
+
+        let manifest = manifest_builder.build(file_digest)?;
+        self.check_fault(CoordinatorFaultPoint::BeforeFinalCommit)?;
+        let meta = self
+            .repo
+            .commit_upload_to_file(
+                upload_id,
+                manifest.file_id(),
+                file_name,
+                manifest.total_size(),
+                manifest.file_plaintext_digest(),
+                manifest.chunk_size(),
+            )
+            .await?;
+        self.check_fault(CoordinatorFaultPoint::AfterFinalCommit)?;
+        Ok(meta)
+    }
+
+    async fn persist_or_dedup_chunk(
+        &self,
+        upload_id: UploadId,
+        plaintext: Vec<u8>,
+    ) -> Result<(ChunkId, ChunkGenerationId, PlaintextDigest), CoordinatorError> {
+        let plaintext_digest = hash_plaintext_chunk(&plaintext);
+        let plaintext_len = ByteCount::new(plaintext.len() as u64);
+        let deadline = tokio::time::Instant::now()
+            + Duration::from_secs(u64::try_from(self.claim_lease_secs.max(1)).unwrap_or(60));
+
+        loop {
+            let notify = self.get_or_insert_waiter(plaintext_digest);
+            // Register listener BEFORE checking SQLite to prevent missed wakeups.
+            let notified = notify.notified();
+
+            match self
+                .repo
+                .claim_or_resolve_chunk(
+                    upload_id,
+                    plaintext_digest,
+                    plaintext_len,
+                    self.claim_lease_secs,
+                )
+                .await?
+            {
+                ChunkResolution::Active {
+                    chunk_id,
+                    generation_id,
+                    payload_digest,
+                    payload_length,
+                    ..
+                } => {
+                    self.storage
+                        .verify_payload(generation_id, payload_length, payload_digest)
+                        .await?;
+                    return Ok((chunk_id, generation_id, plaintext_digest));
+                }
+                ChunkResolution::ClaimedBySelf {
+                    chunk_id,
+                    generation_id,
+                    claim_attempt_id,
+                } => {
+                    self.check_fault(CoordinatorFaultPoint::AfterClaimPersist)?;
+                    self.check_fault(CoordinatorFaultPoint::BeforePayloadPublish)?;
+                    let put_res = self.storage.put_dev_chunk(generation_id, plaintext).await;
+                    let (payload_digest, payload_len, _) = match put_res {
+                        Ok(res) => res,
+                        Err(err) => {
+                            self.notify_and_remove_waiter(plaintext_digest);
+                            return Err(err);
+                        }
+                    };
+                    self.check_fault(CoordinatorFaultPoint::AfterPayloadPublish)?;
+
+                    self.check_fault(CoordinatorFaultPoint::BeforeGenActivate)?;
+                    let activated = self
+                        .repo
+                        .activate_claimed_generation(
+                            chunk_id,
+                            generation_id,
+                            claim_attempt_id,
+                            payload_digest,
+                            payload_len,
+                        )
+                        .await?;
+                    self.notify_and_remove_waiter(plaintext_digest);
+                    if !activated {
+                        return Err(CoordinatorError::Conflict(
+                            "chunk creation claim was superseded before activation".to_owned(),
+                        ));
+                    }
+                    self.check_fault(CoordinatorFaultPoint::AfterGenActivate)?;
+                    return Ok((chunk_id, generation_id, plaintext_digest));
+                }
+                ChunkResolution::ClaimedByOther => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(CoordinatorError::ServiceUnavailable(
+                            "timed out waiting for concurrent chunk creation".to_owned(),
+                        ));
+                    }
+                    tokio::select! {
+                        () = notified => {}
+                        () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn get_or_insert_waiter(&self, digest: PlaintextDigest) -> Arc<Notify> {
+        let mut guard = self
+            .claim_waiters
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Arc::clone(
+            guard
+                .entry(digest)
+                .or_insert_with(|| Arc::new(Notify::new())),
+        )
+    }
+
+    fn notify_and_remove_waiter(&self, digest: PlaintextDigest) {
+        let waiter = {
+            let mut guard = self
+                .claim_waiters
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.remove(&digest)
+        };
+        if let Some(w) = waiter {
+            w.notify_waiters();
+        }
+    }
+
+    /// Lists committed files with bounded pagination.
+    pub async fn list_files(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+        search: Option<&str>,
+    ) -> Result<FileListResponse, CoordinatorError> {
+        let limit = validate_page_limit(limit)?;
+        let offset = offset.unwrap_or(0);
+        self.repo.list_files(limit, offset, search).await
+    }
+
+    /// Inspects a file's metadata and bounded manifest.
+    pub async fn inspect_file(
+        &self,
+        file_id: FileId,
+    ) -> Result<FileInspectResponse, CoordinatorError> {
+        self.repo
+            .inspect_file(file_id, DEFAULT_INSPECT_MANIFEST_LIMIT)
+            .await
+    }
+
+    /// Renames a committed file's logical metadata.
+    pub async fn rename_file(
+        &self,
+        file_id: FileId,
+        new_name: &str,
+    ) -> Result<FileMetadata, CoordinatorError> {
+        let validated = validate_filename(new_name)?;
+        self.repo.rename_file(file_id, &validated).await
+    }
+
+    /// Logically deletes a file without physically removing shared chunks.
+    pub async fn delete_file(&self, file_id: FileId) -> Result<FileMetadata, CoordinatorError> {
+        self.repo.soft_delete_file(file_id).await
+    }
+
+    /// Inspects one upload operation.
+    pub async fn get_upload(&self, upload_id: UploadId) -> Result<UploadStatus, CoordinatorError> {
+        self.repo.get_upload_status(upload_id).await
+    }
+
+    /// Lists upload operations with bounded pagination.
+    pub async fn list_uploads(
+        &self,
+        limit: Option<u32>,
+        offset: Option<u32>,
+    ) -> Result<TransferListResponse, CoordinatorError> {
+        let limit = validate_page_limit(limit)?;
+        let offset = offset.unwrap_or(0);
+        self.repo.list_uploads(limit, offset).await
+    }
+
+    /// Verifies every chunk and the whole-file digest of a committed file.
+    pub async fn verify_file(
+        &self,
+        file_id: FileId,
+    ) -> Result<VerifyFileResponse, CoordinatorError> {
+        let (file, chunks) = match self.repo.get_committed_file_chunks(file_id).await {
+            Ok(res) => res,
+            Err(CoordinatorError::IntegrityFailure(msg)) => {
+                return Ok(VerifyFileResponse {
+                    file_id,
+                    status: VerificationStatus::Inconsistent,
+                    verified_chunks: 0,
+                    total_chunks: 0,
+                    message: msg,
+                });
+            }
+            Err(e) => return Err(e),
+        };
+
+        let total_chunks = chunks.len() as u64;
+        let mut verified_chunks: u64 = 0;
+        let mut file_hasher = IncrementalPlaintextHasher::new();
+
+        for chunk in chunks {
+            let plaintext = match self
+                .storage
+                .get_verified_dev_chunk(
+                    chunk.generation_id,
+                    chunk.payload_length,
+                    chunk.payload_digest,
+                )
+                .await
+            {
+                Ok(bytes) => bytes,
+                Err(CoordinatorError::IntegrityFailure(_)) => {
+                    let status = match self.storage.inspect_payload(chunk.generation_id).await {
+                        Err(CoordinatorError::IntegrityFailure(_)) => VerificationStatus::Missing,
+                        _ => VerificationStatus::Corrupted,
+                    };
+                    return Ok(VerifyFileResponse {
+                        file_id,
+                        status,
+                        verified_chunks,
+                        total_chunks,
+                        message: format!("chunk {} failed verification", chunk.chunk_index),
+                    });
+                }
+                Err(e) => return Err(e),
+            };
+
+            if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
+                || hash_plaintext_chunk(&plaintext) != chunk.plaintext_digest
+            {
+                return Ok(VerifyFileResponse {
+                    file_id,
+                    status: VerificationStatus::Corrupted,
+                    verified_chunks,
+                    total_chunks,
+                    message: format!("chunk {} plaintext integrity mismatch", chunk.chunk_index),
+                });
+            }
+
+            file_hasher.update(&plaintext);
+            verified_chunks += 1;
+        }
+
+        if file_hasher.finalize() != file.file_plaintext_digest {
+            return Ok(VerifyFileResponse {
+                file_id,
+                status: VerificationStatus::Corrupted,
+                verified_chunks,
+                total_chunks,
+                message: "whole-file digest mismatch".to_owned(),
+            });
+        }
+
+        Ok(VerifyFileResponse {
+            file_id,
+            status: VerificationStatus::Valid,
+            verified_chunks,
+            total_chunks,
+            message: "all chunks and whole-file digest verified".to_owned(),
+        })
+    }
+
+    /// Resolves a committed file and returns a verified, ordered byte stream.
+    pub async fn stream_download(
+        &self,
+        file_id: FileId,
+    ) -> Result<
+        (
+            FileMetadata,
+            Pin<Box<dyn Stream<Item = Result<Bytes, CoordinatorError>> + Send>>,
+        ),
+        CoordinatorError,
+    > {
+        let permit = self
+            .download_permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                CoordinatorError::ServiceUnavailable(
+                    "maximum concurrent downloads reached; retry shortly".to_owned(),
+                )
+            })?;
+
+        let (file, chunks) = self.repo.get_committed_file_chunks(file_id).await?;
+        let storage = self.storage.clone();
+        let expected_size = file.size_bytes;
+        let expected_digest = file.file_plaintext_digest;
+
+        let stream = futures_util::stream::try_unfold(
+            (
+                chunks.into_iter(),
+                storage,
+                IncrementalPlaintextHasher::new(),
+                ByteCount::ZERO,
+                Some(permit),
+                false,
+            ),
+            move |(mut iter, storage, mut hasher, mut sent, permit, done)| async move {
+                if done {
+                    drop(permit);
+                    return Ok(None);
+                }
+
+                if let Some(chunk) = iter.next() {
+                    let plaintext = storage
+                        .get_verified_dev_chunk(
+                            chunk.generation_id,
+                            chunk.payload_length,
+                            chunk.payload_digest,
+                        )
+                        .await?;
+                    if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
+                        || hash_plaintext_chunk(&plaintext) != chunk.plaintext_digest
+                    {
+                        return Err(CoordinatorError::IntegrityFailure(
+                            "chunk plaintext verification failed during download".to_owned(),
+                        ));
+                    }
+
+                    hasher.update(&plaintext);
+                    sent = sent.checked_add(chunk.plaintext_length)?;
+                    let bytes = Bytes::from(plaintext);
+                    Ok(Some((bytes, (iter, storage, hasher, sent, permit, false))))
+                } else {
+                    if sent != expected_size || hasher.finalize() != expected_digest {
+                        return Err(CoordinatorError::IntegrityFailure(
+                            "reconstructed file size or digest mismatch".to_owned(),
+                        ));
+                    }
+                    drop(permit);
+                    Ok(None)
+                }
+            },
+        );
+
+        Ok((file, Box::pin(stream)))
+    }
+}
+
+fn validate_page_limit(limit: Option<u32>) -> Result<u32, CoordinatorError> {
+    let l = limit.unwrap_or(50);
+    if l == 0 || l > MAX_PAGE_LIMIT {
+        return Err(CoordinatorError::InvalidInput(format!(
+            "pagination limit ({l}) must be between 1 and {MAX_PAGE_LIMIT}"
+        )));
+    }
+    Ok(l)
+}

@@ -30,10 +30,10 @@ erDiagram
 - **PK:** `id` (`INTEGER CHECK (id = 1)` — singleton row)
 - **Columns:** `cluster_id TEXT NOT NULL`, `default_rf INTEGER NOT NULL`, `chunk_size_bytes INTEGER NOT NULL`, `health_grace_secs INTEGER NOT NULL`, `gc_retention_secs INTEGER NOT NULL`, `updated_at TEXT NOT NULL`.
 
-### `storage_nodes`
+### `storage_nodes` *(Planned — Phase 4)*
 - **PK:** `node_id TEXT PRIMARY KEY`
 - **Unique:** `UNIQUE(name)`, `UNIQUE(endpoint_url)`
-- **Columns:** `name TEXT NOT NULL`, `endpoint_url TEXT NOT NULL`, `credential_hash TEXT NOT NULL`, `failure_domain TEXT`, `configured_quota_bytes INTEGER NOT NULL`, `operational_intent TEXT NOT NULL`, `observed_health TEXT NOT NULL`, `protocol_version INTEGER NOT NULL`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.
+- **Columns:** `name TEXT NOT NULL`, `endpoint_url TEXT NOT NULL`, `outbound_credential_ref TEXT NOT NULL` (coordinator-side outbound credential reference; node stores its own SHA-256 verifier), `failure_domain TEXT`, `configured_quota_bytes INTEGER NOT NULL`, `operational_intent TEXT NOT NULL`, `observed_health TEXT NOT NULL`, `protocol_version INTEGER NOT NULL`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.
 - **Indexes:** `idx_nodes_eligibility (operational_intent, observed_health)`.
 
 ### `node_health`

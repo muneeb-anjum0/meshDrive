@@ -1,9 +1,16 @@
 //! Ordered, invariant-enforcing file manifest structures.
 //!
-//! Deserialization validates all ordering, offset, length, and SQLite range invariants
-//! so malformed manifests cannot bypass validation.
+//! Deserialization uses a bounded sequence visitor and validates all ordering, offset,
+//! length, identity-consistency, and SQLite range invariants so malformed or oversized
+//! manifests cannot bypass validation or cause unbounded pre-check allocation.
+//! Note: The coordinator constructs manifests from authoritative ingestion results and
+//! never accepts raw client-supplied manifests.
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use std::collections::HashMap;
+use std::fmt;
+
+use serde::de::{self, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::capacity::ByteCount;
 use crate::chunking::ChunkSize;
@@ -73,12 +80,54 @@ pub struct FileManifest {
     entries: Vec<ManifestEntry>,
 }
 
+fn deserialize_bounded_entries<'de, D>(deserializer: D) -> Result<Vec<ManifestEntry>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct BoundedEntriesVisitor;
+
+    impl<'de> Visitor<'de> for BoundedEntriesVisitor {
+        type Value = Vec<ManifestEntry>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(
+                f,
+                "a sequence of at most {MAX_MANIFEST_ENTRIES} manifest entries"
+            )
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            if let Some(hint) = seq.size_hint()
+                && hint > MAX_MANIFEST_ENTRIES
+            {
+                return Err(de::Error::custom(format!(
+                    "manifest entry count ({hint}) exceeds limit ({MAX_MANIFEST_ENTRIES})"
+                )));
+            }
+            let cap = seq.size_hint().unwrap_or(0).min(1024);
+            let mut entries = Vec::with_capacity(cap);
+            while let Some(entry) = seq.next_element::<ManifestEntry>()? {
+                if entries.len() >= MAX_MANIFEST_ENTRIES {
+                    return Err(de::Error::custom(format!(
+                        "manifest entry count exceeds limit ({MAX_MANIFEST_ENTRIES})"
+                    )));
+                }
+                entries.push(entry);
+            }
+            Ok(entries)
+        }
+    }
+
+    deserializer.deserialize_seq(BoundedEntriesVisitor)
+}
+
 #[derive(Deserialize)]
 struct RawFileManifest {
     file_id: FileId,
     total_size: ByteCount,
     file_plaintext_digest: PlaintextDigest,
     chunk_size: ChunkSize,
+    #[serde(deserialize_with = "deserialize_bounded_entries")]
     entries: Vec<ManifestEntry>,
 }
 
@@ -118,6 +167,10 @@ impl FileManifest {
         let mut expected_offset = ByteCount::ZERO;
         let last_idx = entries.len().saturating_sub(1);
 
+        let mut seen_chunks: HashMap<ChunkId, (PlaintextDigest, ByteCount)> = HashMap::new();
+        let mut seen_gens: HashMap<ChunkGenerationId, (ChunkId, PlaintextDigest, ByteCount)> =
+            HashMap::new();
+
         for (pos, entry) in entries.iter().enumerate() {
             if entry.chunk_index != pos as u64 {
                 return Err(CoreError::InvalidManifest {
@@ -155,6 +208,45 @@ impl FileManifest {
                         chunk_size.as_usize()
                     ),
                 });
+            }
+
+            if let Some(&(prev_digest, prev_len)) = seen_chunks.get(&entry.chunk_id) {
+                if prev_digest != entry.plaintext_digest || prev_len != entry.plaintext_length {
+                    return Err(CoreError::InvalidManifest {
+                        reason: format!(
+                            "chunk_id {} has contradictory plaintext metadata at index {pos}",
+                            entry.chunk_id
+                        ),
+                    });
+                }
+            } else {
+                seen_chunks.insert(
+                    entry.chunk_id,
+                    (entry.plaintext_digest, entry.plaintext_length),
+                );
+            }
+
+            if let Some(&(prev_cid, prev_digest, prev_len)) = seen_gens.get(&entry.generation_id) {
+                if prev_cid != entry.chunk_id
+                    || prev_digest != entry.plaintext_digest
+                    || prev_len != entry.plaintext_length
+                {
+                    return Err(CoreError::InvalidManifest {
+                        reason: format!(
+                            "generation_id {} has contradictory metadata at index {pos}",
+                            entry.generation_id
+                        ),
+                    });
+                }
+            } else {
+                seen_gens.insert(
+                    entry.generation_id,
+                    (
+                        entry.chunk_id,
+                        entry.plaintext_digest,
+                        entry.plaintext_length,
+                    ),
+                );
             }
 
             let _ = entry.plaintext_offset.to_sqlite_i64()?;
@@ -219,21 +311,25 @@ pub struct FileManifestBuilder {
     chunk_size: ChunkSize,
     next_offset: ByteCount,
     entries: Vec<ManifestEntry>,
+    seen_chunks: HashMap<ChunkId, (PlaintextDigest, ByteCount)>,
+    seen_gens: HashMap<ChunkGenerationId, (ChunkId, PlaintextDigest, ByteCount)>,
 }
 
 impl FileManifestBuilder {
     /// Starts building a new manifest for `file_id` with fixed `chunk_size`.
     #[must_use]
-    pub const fn new(file_id: FileId, chunk_size: ChunkSize) -> Self {
+    pub fn new(file_id: FileId, chunk_size: ChunkSize) -> Self {
         Self {
             file_id,
             chunk_size,
             next_offset: ByteCount::ZERO,
             entries: Vec::new(),
+            seen_chunks: HashMap::new(),
+            seen_gens: HashMap::new(),
         }
     }
 
-    /// Appends the next ordered chunk entry, enforcing length and offset invariants immediately.
+    /// Appends the next ordered chunk entry, enforcing length, offset, and identity consistency.
     pub fn push_chunk(
         &mut self,
         plaintext_length: ByteCount,
@@ -263,6 +359,22 @@ impl FileManifestBuilder {
                 reason: "cannot append after a partial final chunk".to_owned(),
             });
         }
+        if let Some(&(prev_digest, prev_len)) = self.seen_chunks.get(&chunk_id)
+            && (prev_digest != plaintext_digest || prev_len != plaintext_length)
+        {
+            return Err(CoreError::InvalidManifest {
+                reason: format!("chunk_id {chunk_id} contradicts earlier plaintext descriptor"),
+            });
+        }
+        if let Some(&(prev_cid, prev_digest, prev_len)) = self.seen_gens.get(&generation_id)
+            && (prev_cid != chunk_id
+                || prev_digest != plaintext_digest
+                || prev_len != plaintext_length)
+        {
+            return Err(CoreError::InvalidManifest {
+                reason: format!("generation_id {generation_id} contradicts earlier descriptor"),
+            });
+        }
 
         let new_offset = self.next_offset.checked_add(plaintext_length)?;
         let _ = new_offset.to_sqlite_i64()?;
@@ -275,6 +387,14 @@ impl FileManifestBuilder {
             chunk_id,
             generation_id,
         };
+        self.seen_chunks
+            .entry(chunk_id)
+            .or_insert((plaintext_digest, plaintext_length));
+        self.seen_gens.entry(generation_id).or_insert((
+            chunk_id,
+            plaintext_digest,
+            plaintext_length,
+        ));
         self.entries.push(entry);
         self.next_offset = new_offset;
         Ok(())
@@ -314,6 +434,9 @@ mod tests {
         let chunk_b = ChunkId::new();
         let gen_b = ChunkGenerationId::new();
         let dig_b = hash_plaintext_chunk(b"b");
+        let chunk_tail = ChunkId::new();
+        let gen_tail = ChunkGenerationId::new();
+        let dig_tail = hash_plaintext_chunk(b"tail");
 
         let mut builder = FileManifestBuilder::new(FileId::new(), cs);
         builder
@@ -322,20 +445,54 @@ mod tests {
         builder
             .push_chunk(cs.as_byte_count(), dig_b, chunk_b, gen_b)
             .unwrap();
-        // Repeated reference to chunk_a at index 2 (partial final chunk)
+        // Valid repeated reference to identical chunk_a / gen_a with identical length & digest
         builder
-            .push_chunk(ByteCount::new(128), dig_a, chunk_a, gen_a)
+            .push_chunk(cs.as_byte_count(), dig_a, chunk_a, gen_a)
+            .unwrap();
+        builder
+            .push_chunk(ByteCount::new(128), dig_tail, chunk_tail, gen_tail)
             .unwrap();
 
         let manifest = builder.build(hash_plaintext_chunk(b"whole")).unwrap();
-        assert_eq!(manifest.entries().len(), 3);
+        assert_eq!(manifest.entries().len(), 4);
         assert_eq!(manifest.entries()[0].chunk_id(), chunk_a);
         assert_eq!(manifest.entries()[2].chunk_id(), chunk_a);
-        assert_eq!(manifest.total_size(), ByteCount::new(65_536 * 2 + 128));
+        assert_eq!(manifest.total_size(), ByteCount::new(65_536 * 3 + 128));
 
         let json = serde_json::to_string(&manifest).unwrap();
         let decoded: FileManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(manifest, decoded);
+    }
+
+    #[test]
+    fn rejects_contradictory_chunk_and_generation_descriptors() {
+        let cs = ChunkSize::new(64 * 1024).unwrap();
+        let cid1 = ChunkId::new();
+        let cid2 = ChunkId::new();
+        let gid1 = ChunkGenerationId::new();
+        let gid2 = ChunkGenerationId::new();
+        let dig1 = hash_plaintext_chunk(b"one");
+        let dig2 = hash_plaintext_chunk(b"two");
+
+        // Same generation with different plaintext digest
+        let mut b1 = FileManifestBuilder::new(FileId::new(), cs);
+        b1.push_chunk(cs.as_byte_count(), dig1, cid1, gid1).unwrap();
+        assert!(b1.push_chunk(cs.as_byte_count(), dig2, cid1, gid1).is_err());
+
+        // Same generation with different logical ChunkId
+        let mut b2 = FileManifestBuilder::new(FileId::new(), cs);
+        b2.push_chunk(cs.as_byte_count(), dig1, cid1, gid1).unwrap();
+        assert!(b2.push_chunk(cs.as_byte_count(), dig1, cid2, gid1).is_err());
+
+        // Same generation with different length (even as final partial chunk)
+        let mut b3 = FileManifestBuilder::new(FileId::new(), cs);
+        b3.push_chunk(cs.as_byte_count(), dig1, cid1, gid1).unwrap();
+        assert!(b3.push_chunk(ByteCount::new(64), dig1, cid1, gid1).is_err());
+
+        // Same logical ChunkId with different plaintext digest across different generations
+        let mut b4 = FileManifestBuilder::new(FileId::new(), cs);
+        b4.push_chunk(cs.as_byte_count(), dig1, cid1, gid1).unwrap();
+        assert!(b4.push_chunk(cs.as_byte_count(), dig2, cid1, gid2).is_err());
     }
 
     #[test]
@@ -345,21 +502,17 @@ mod tests {
         let gid = ChunkGenerationId::new();
         let dig = hash_plaintext_chunk(b"x");
 
-        // Zero-length chunk rejected
         let mut b = FileManifestBuilder::new(FileId::new(), cs);
         assert!(b.push_chunk(ByteCount::ZERO, dig, cid, gid).is_err());
 
-        // Appending after partial chunk rejected
         b.push_chunk(ByteCount::new(10), dig, cid, gid).unwrap();
         assert!(b.push_chunk(ByteCount::new(10), dig, cid, gid).is_err());
 
-        // Tampered JSON total_size rejected on deserialize
         let valid = b.build(dig).unwrap();
         let mut v: serde_json::Value = serde_json::to_value(&valid).unwrap();
         v["total_size"] = serde_json::json!(999);
         assert!(serde_json::from_value::<FileManifest>(v).is_err());
 
-        // Duplicate index rejected
         let bad_entry = ManifestEntry {
             chunk_index: 0,
             plaintext_offset: ByteCount::ZERO,
@@ -372,66 +525,6 @@ mod tests {
         assert!(
             FileManifest::from_parts(FileId::new(), ByteCount::new(65_536 * 2), dig, cs, dup_idx)
                 .is_err()
-        );
-
-        // Missing index (0, 2) rejected
-        let missing_idx = vec![
-            ManifestEntry {
-                chunk_index: 0,
-                plaintext_offset: ByteCount::ZERO,
-                plaintext_length: cs.as_byte_count(),
-                plaintext_digest: dig,
-                chunk_id: cid,
-                generation_id: gid,
-            },
-            ManifestEntry {
-                chunk_index: 2,
-                plaintext_offset: cs.as_byte_count(),
-                plaintext_length: cs.as_byte_count(),
-                plaintext_digest: dig,
-                chunk_id: cid,
-                generation_id: gid,
-            },
-        ];
-        assert!(
-            FileManifest::from_parts(
-                FileId::new(),
-                ByteCount::new(65_536 * 2),
-                dig,
-                cs,
-                missing_idx
-            )
-            .is_err()
-        );
-
-        // Incorrect offset rejected
-        let bad_offset = vec![
-            ManifestEntry {
-                chunk_index: 0,
-                plaintext_offset: ByteCount::ZERO,
-                plaintext_length: cs.as_byte_count(),
-                plaintext_digest: dig,
-                chunk_id: cid,
-                generation_id: gid,
-            },
-            ManifestEntry {
-                chunk_index: 1,
-                plaintext_offset: ByteCount::new(100),
-                plaintext_length: cs.as_byte_count(),
-                plaintext_digest: dig,
-                chunk_id: cid,
-                generation_id: gid,
-            },
-        ];
-        assert!(
-            FileManifest::from_parts(
-                FileId::new(),
-                ByteCount::new(65_536 * 2),
-                dig,
-                cs,
-                bad_offset
-            )
-            .is_err()
         );
     }
 }

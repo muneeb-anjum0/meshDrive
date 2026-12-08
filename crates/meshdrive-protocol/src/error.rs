@@ -14,16 +14,22 @@ pub enum ErrorCode {
     NotFound,
     /// Resource conflict (e.g., duplicate active filename or chunk payload mismatch).
     Conflict,
+    /// Idempotency key reused with conflicting parameters or while still in progress.
+    IdempotencyConflict,
     /// Not enough eligible healthy nodes to satisfy replication policy.
     InsufficientReplicas,
     /// Node or cluster storage quota exhausted.
     InsufficientCapacity,
     /// Cryptographic or digest integrity check failed.
     IntegrityError,
+    /// Stored chunk payload failed integrity verification.
+    ChunkIntegrityFailure,
     /// Request body exceeded configured limits.
     PayloadTooLarge,
     /// Required node or coordinator dependency is unavailable.
     Unavailable,
+    /// Service is not yet ready to accept requests.
+    ServiceUnavailable,
     /// Unexpected internal error (details redacted from client response).
     InternalError,
 }
