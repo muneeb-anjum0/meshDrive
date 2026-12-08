@@ -9,6 +9,7 @@ description = "Shared versioned wire contracts and error schemas for MeshDrive"
 workspace = true
 
 [dependencies]
+meshdrive-core = { path = "../meshdrive-core" }
 serde.workspace = true
 thiserror.workspace = true
 
