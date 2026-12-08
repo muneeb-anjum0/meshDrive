@@ -1,26 +1,18 @@
 # MeshDrive
 
-**MeshDrive** is a self-hosted distributed storage engine written in Rust that pools spare storage across multiple independent computers into a single logical storage layer.
+MeshDrive is a self-hosted distributed storage engine written in Rust. It pools spare disk space across multiple machines into a single logical storage layer with content-addressed chunking, deduplication, encryption, and replica repair.
 
-> **Current Project Status:** **Phase 2 (Local Storage Engine — Implemented & Verified).**
-> Streaming 4 MiB chunking, BLAKE3 hashing, validated ordered manifests, atomic no-replace (`hard_link`) payload persistence, scoped session deduplication, integrity verification, and verified file reconstruction are implemented and tested.
+> **Status: Phase 2 complete (local storage engine)**
 >
-> **Not Yet Implemented:** Distributed storage nodes, persistent SQLite metadata, replication, XChaCha20-Poly1305 encryption, full CLI, and React Web UI are **not implemented yet**. Phase 2 development payloads (`MDDEV01\0`) are **unencrypted** and must **not** be used for sensitive data.
+> Streaming 4 MiB chunking, BLAKE3 hashing, ordered manifest validation, atomic no-replace (`hard_link`) payload persistence, session-scoped deduplication, and verified file reconstruction are implemented and tested.
+>
+> **Not implemented yet:** Distributed storage nodes, SQLite coordinator metadata, replication, XChaCha20-Poly1305 encryption, the CLI, and the React web UI are still ahead in Phases 3 through 9. Phase 2 writes unencrypted development payloads (`MDDEV01\0`), so do not store sensitive files with it yet.
 
----
+## Why I'm Building This
 
-## Problem Statement
+If you have a few machines lying around (a desktop, a laptop, a small home server), their storage sits isolated. Moving files around by hand and keeping track of backups gets messy fast. MeshDrive puts one logical storage layer over those disks so you can upload and retrieve files from one place while the coordinator handles chunking, encryption, replication, and recovery in the background.
 
-Storage across personal machines and homelab nodes is fragmented—users manually copy files, track where data lives, and manage backups ad hoc. MeshDrive provides a unified logical storage pool with streaming content-addressed chunking, deduplication, authenticated encryption, configurable replication, integrity verification, and automated replica repair.
-
-## Planned MVP Capabilities
-
-- **Cluster Management:** Enroll independent storage nodes with stable identities, per-node quotas, health polling, and safe draining.
-- **Distributed Storage:** Fixed-size 4 MiB streaming chunking, BLAKE3 plaintext digests, deduplication, XChaCha20-Poly1305 authenticated chunk encryption, and `RF=2` replication across distinct nodes.
-- **Reliability & Recovery:** Crash-safe SQLite metadata (WAL), persisted capacity reservations, fallback replica retrieval, corruption detection, bounded background repair, and conservative generation-aware garbage collection.
-- **Dual Interfaces:** A Rust CLI (`meshdrive`) and a React + TypeScript Web UI consuming the exact same `/api/v1/` coordinator REST API.
-
-## Implemented Local Storage Architecture (Phase 2)
+## Current Architecture (Phase 2)
 
 ```mermaid
 flowchart LR
@@ -34,9 +26,9 @@ flowchart LR
     MAN --> REC["Verified Reconstruction"]
 ```
 
-### Build, Test & Local Demo Commands
+## Build, Test, and Local Demo
 
-Prerequisites: Rust `1.100.1` (managed via `rust-toolchain.toml` with `rustfmt` and `clippy`).
+Requires Rust `1.100.1` (pinned in `rust-toolchain.toml` with `rustfmt` and `clippy`).
 
 ```bash
 cargo fmt --all -- --check
@@ -47,7 +39,7 @@ cargo build --workspace --locked
 cargo run -p meshdrive-storage --example local_demo --locked
 ```
 
-## Planned Target Architecture (Phases 3–13)
+## Target Architecture (Phases 3-13)
 
 ```mermaid
 flowchart TB
@@ -67,34 +59,36 @@ flowchart TB
     COORD -->|"/internal/v1/ (Node Token)"| N3["Storage Node C"]
 ```
 
-## Proposed Technology Stack
+Once complete, the MVP will include:
+- A coordinator that manages node enrollment, health polling, quotas, and draining.
+- Fixed-size 4 MiB chunking with BLAKE3 digests, deduplication, XChaCha20-Poly1305 encryption, and default `RF=2` replication across distinct nodes.
+- Crash-safe SQLite metadata (WAL mode), capacity reservations, fallback reads on node failure, corruption detection, and bounded background repair.
+- A Rust CLI (`meshdrive`) and a React + TypeScript web UI backed by the same `/api/v1/` API.
 
-- **Core & Services:** Rust (stable), Tokio, Axum, Reqwest (`rustls`), Clap, Serde, SQLx + SQLite, BLAKE3, `chacha20poly1305` (XChaCha20-Poly1305), Tracing, `thiserror`/`anyhow`.
+## Tech Stack
+
+- **Backend & CLI:** Rust, Tokio, Axum, Reqwest (`rustls`), Clap, Serde, SQLx + SQLite, BLAKE3, `chacha20poly1305`, Tracing, `thiserror`/`anyhow`.
 - **Web UI:** React, TypeScript, Vite, Tailwind CSS, Vitest, Playwright, `openapi-typescript`.
-- **Deployment:** Linux (Fedora target), Docker & Docker Compose (3-node local dev cluster).
+- **Deployment:** Linux (Fedora target), Docker, and Docker Compose for a 3-node local dev cluster.
 
-## Security Model Summary
+## Security and Known Limitations
 
-- **Single-Administrator Auth:** Bearer token for CLI (`0600` config/env), same-origin `HttpOnly; SameSite=Lax` cookie + CSRF token for Web UI, and distinct per-node bearer tokens for `/internal/v1/`.
-- **Encryption at Rest:** Coordinator encrypts chunks with XChaCha20-Poly1305 before transmission; storage nodes never receive plaintext keys or filenames.
-- **Honest Limitations:** The coordinator is trusted and processes plaintext; plaintext BLAKE3 hashes in SQLite reveal chunk equality; MeshDrive is not zero-knowledge storage.
+- Storage nodes never receive plaintext keys or original filenames. The coordinator encrypts chunks with XChaCha20-Poly1305 before sending them out, authenticates CLI requests with Bearer tokens, and authenticates browser sessions with `HttpOnly; SameSite=Lax` cookies plus CSRF tokens.
+- The coordinator is trusted and sees plaintext during upload/download. Plaintext BLAKE3 hashes in SQLite also reveal chunk equality across files, so MeshDrive is not zero-knowledge storage.
+- The coordinator is a single point of failure and a data-plane bottleneck in the MVP (no Raft or multi-coordinator HA).
+- Losing the coordinator's SQLite database or `master.key` without backups makes stored chunks unrecoverable.
+- Physical garbage collection is manual in the MVP (`maintenance gc --dry-run/--execute`) so data safety comes first.
+- Running 3 Docker containers on one host disk tests process and network failures, not physical disk failure.
 
-## Known MVP Limitations
+## Docs
 
-- Single coordinator (SPOF and data-plane bottleneck; no Raft/multi-coordinator HA).
-- Loss of coordinator SQLite DB or `master.key` without backups permanently loses access to stored chunks.
-- Physical garbage collection is manual/explicit in MVP (`maintenance gc --dry-run/--execute`) to prioritize data safety.
-- Multi-container Docker tests on a single host disk do not protect against physical disk failure.
-
-## Documentation
-
-See the [Documentation Index](docs/index.md) for the complete Phase 0 specification:
+- [Documentation Index](docs/index.md)
 - [Product Requirements & MVP Scope](docs/product/requirements.md)
-- [Architecture Overview](docs/architecture/overview.md) & [Formal Invariants](docs/architecture/invariants.md)
-- [Metadata Model](docs/architecture/metadata-model.md) & [Storage Format](docs/architecture/storage-format.md)
-- [API Contracts](docs/api/client-api.md) & [Security Threat Model](docs/security/threat-model.md)
-- [Roadmap](docs/roadmap.md) & [Phase 0 Completion Report](docs/phases/phase-00-report.md)
+- [Architecture Overview](docs/architecture/overview.md) and [System Invariants](docs/architecture/invariants.md)
+- [Metadata Model](docs/architecture/metadata-model.md) and [Storage Format](docs/architecture/storage-format.md)
+- [Client API](docs/api/client-api.md) and [Security Threat Model](docs/security/threat-model.md)
+- [Roadmap](docs/roadmap.md) and [Phase 2 Report](docs/phases/phase-02-report.md)
 
 ## Contributing
 
-MeshDrive is currently progressing through controlled engineering phases. See [Environment & Phase 1 Setup](docs/development/environment.md) and [Technology Stack & Workflow](docs/development/technology-stack.md).
+See [Environment Setup](docs/development/environment.md), [Workflow](docs/development/technology-stack.md), and [CONTRIBUTING.md](CONTRIBUTING.md).
