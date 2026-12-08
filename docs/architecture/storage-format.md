@@ -79,14 +79,21 @@ All multi-byte integers are **little-endian**.
 
 Each storage node stores only opaque encrypted envelopes under `<storage_root>/`:
 - **Active chunks:** `<storage_root>/chunks/<first_2_hex_of_gen_id>/<generation_id>.mchk`
-- **Staging temp files:** `<storage_root>/tmp/<generation_id>.<request_id>.tmp` (same filesystem as `chunks/` so `rename` is atomic).
+- **Staging temp files:** `<storage_root>/tmp/<generation_id>.<request_id>.tmp` (same filesystem as `chunks/` so `hard_link` is atomic).
 - **Atomic No-Replace Publication Protocol (Safe Rust):**
   1. Verify node quota allows `content_length` bytes.
   2. Stream body to `tmp/<generation_id>.<request_id>.tmp` while computing BLAKE3 (`PayloadDigest`) and enforcing `content_length`.
   3. Verify computed `PayloadDigest` matches `X-MeshDrive-Payload-Digest` header.
   4. Call `sync_all()` on the temp file.
   5. **Atomic no-clobber publish via `std::fs::hard_link(&tmp_path, &dest_path)`** on the same filesystem (`link(2)` fails atomically with `AlreadyExists` if `dest_path` already exists, never overwriting it, and requires zero `unsafe` code).
-  6. If `hard_link` returns `AlreadyExists`: open the existing `dest_path`, compute its `PayloadDigest`, and remove `tmp_path` (never touching `dest_path`). Return `200 OK` if digests match (idempotent), or `409 Conflict` if they differ.
-  7. On successful `hard_link`: remove `tmp_path` and call `sync_all()` on the destination parent directory.
+  6. If `hard_link` returns `AlreadyExists`: open the existing `dest_path`, compute its `PayloadDigest`, sync the existing file and shard directory (ensuring durability even under concurrent creation), and remove `tmp_path` (never touching `dest_path`). Return `200 OK` if digests match (idempotent), or `409 Conflict` if they differ.
+  7. On successful `hard_link`: call `sync_all()` on the destination parent directory (and `data_dir` if the shard directory was newly created) and remove `tmp_path`.
 - **Durability Distinction:** File + directory `sync_all()` protects against process crashes; power-loss durability additionally depends on the underlying Linux filesystem and storage hardware honoring flush barriers.
-- **Future Verification (Phase 2 & 4):** Concurrent conflicting `PUT`s for the same `ChunkGenerationId` with different payloads must yield exactly one `201 Created` and one `409 Conflict` without corrupting the published file.
+- **Verification (Phase 2):** Concurrent conflicting `PUT`s for the same `ChunkGenerationId` with different payloads yield exactly one `Created` and `ConflictingPayload` for all others without corrupting the published file.
+
+## 5. Phase 2 Development Payload Namespace (`MDDEV01\0`)
+
+Until Phase 6 introduces `XChaCha20-Poly1305` (`MDCH` v1), Phase 2 uses a strictly separate development namespace (`StorageNamespace::Development`):
+- **Path:** `<storage_root>/payloads/<2-hex>/<generation_id>.devchunk`
+- **Binary Header:** `MDDEV01\0` (8 bytes) + `plaintext_len` (`u64` LE, 8 bytes) + raw plaintext bytes.
+- **Safety:** Production `MDCH` readers will reject `MDDEV01\0`, and development payloads are never suitable for sensitive user data. Phase 6 will replace `encode_dev_payload` / `decode_dev_payload` with `StorageNamespace::Production` (`chunks/*.mchk`) and `MDCH` v1 authenticated encryption.

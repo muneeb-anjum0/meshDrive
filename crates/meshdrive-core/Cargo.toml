@@ -9,6 +9,7 @@ description = "Foundational domain types, invariants, configuration, and logging
 workspace = true
 
 [dependencies]
+blake3.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
@@ -17,4 +18,5 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 serde_json.workspace = true

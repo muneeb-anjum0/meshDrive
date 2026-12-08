@@ -41,6 +41,20 @@ pub enum CoreError {
         value: u16,
     },
 
+    /// A chunk size violated production or testing bounds.
+    #[error("invalid chunk size: {reason}")]
+    InvalidChunkSize {
+        /// Reason chunk size validation failed.
+        reason: String,
+    },
+
+    /// A file manifest violated structural, ordering, or range invariants.
+    #[error("invalid file manifest: {reason}")]
+    InvalidManifest {
+        /// Reason manifest validation failed.
+        reason: String,
+    },
+
     /// Configuration validation failed.
     #[error("invalid configuration: {reason}")]
     InvalidConfig {

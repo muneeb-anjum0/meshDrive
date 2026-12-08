@@ -44,6 +44,9 @@
 - [ADR-0008: Crash Consistency & Capacity Reservations](adr/0008-crash-consistency-and-capacity-reservations.md)
 - [ADR-0009: Logical Deletion & Generation-Aware Safe GC](adr/0009-generation-aware-safe-gc.md)
 - [ADR-0010: Phase 1 Architectural Corrections](adr/0010-phase-01-architecture-corrections.md)
+- [ADR-0011: Phase 2 Local Storage Engine & Development Format](adr/0011-phase-02-local-storage-engine.md)
 
 ## Phase Reports
 - [Phase 0 Completion Report](phases/phase-00-report.md)
+- [Phase 1 Completion Report](phases/phase-01-report.md)
+- [Phase 2 Completion Report](phases/phase-02-report.md)
