@@ -1,6 +1,6 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
-> **Status:** Phase 3 Complete (Phases 0-3 Done; Phase 4 Next).
+> **Status:** Phase 3.1 Complete (Phases 0-3.1 Done; Phase 4 Next).
 
 ## 1. Fourteen-Phase Roadmap
 

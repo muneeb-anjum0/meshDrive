@@ -16,18 +16,20 @@ use crate::api::{AppState, build_router};
 use crate::auth::AdminCredential;
 use crate::config::CoordinatorConfig;
 use crate::error::CoordinatorError;
-use crate::lock::CoordinatorLock;
+use crate::lock::{CoordinatorLock, OperationTracker};
 use crate::metadata::MetadataRepository;
 use crate::services::CoordinatorServices;
-use crate::storage::LocalPayloadAdapter;
+use crate::storage::{LocalPayloadAdapter, PayloadTransport};
 
 /// Running coordinator instance holding the exclusive singleton lock and state.
 pub struct CoordinatorRuntime {
     _lock: CoordinatorLock,
+    tracker: Arc<OperationTracker>,
     repo: MetadataRepository,
     services: CoordinatorServices,
     router: Router,
     ready: Arc<AtomicBool>,
+    development_mode: bool,
     shutdown_grace_secs: u64,
 }
 
@@ -53,6 +55,7 @@ impl CoordinatorRuntime {
         })?;
 
         let lock = CoordinatorLock::acquire(&config.state_dir)?;
+        let tracker = OperationTracker::new();
         let repo = MetadataRepository::open(
             &config.state_dir,
             config.db_max_connections,
@@ -64,7 +67,11 @@ impl CoordinatorRuntime {
             .as_byte_count()
             .checked_add(ByteCount::new(4096))?;
         let store = LocalPayloadStore::open_development(&config.payload_dir, max_payload_bytes)?;
-        let adapter = LocalPayloadAdapter::new(store, config.max_blocking_tasks);
+        let adapter: Arc<dyn PayloadTransport> = Arc::new(LocalPayloadAdapter::new(
+            store,
+            config.max_blocking_tasks,
+            Arc::clone(&tracker),
+        ));
 
         repo.ensure_cluster_settings(chunk_size).await?;
         let (aborted, retired) = repo.reconcile_on_startup().await?;
@@ -78,7 +85,13 @@ impl CoordinatorRuntime {
 
         let (auth, _generated) =
             AdminCredential::init_or_load(&config.state_dir, config.admin_token.as_ref())?;
-        let services = CoordinatorServices::new(repo.clone(), adapter, chunk_size, &config);
+        let services = CoordinatorServices::new(
+            repo.clone(),
+            adapter,
+            Arc::clone(&tracker),
+            chunk_size,
+            &config,
+        );
         let ready = Arc::new(AtomicBool::new(true));
         let state = AppState {
             services: services.clone(),
@@ -89,10 +102,12 @@ impl CoordinatorRuntime {
 
         Ok(Self {
             _lock: lock,
+            tracker,
             repo,
             services,
             router,
             ready,
+            development_mode: config.development_mode,
             shutdown_grace_secs: config.shutdown_grace_secs,
         })
     }
@@ -114,8 +129,18 @@ impl CoordinatorRuntime {
         &self.services
     }
 
-    /// Binds to `addr` and serves HTTP until `shutdown_rx` triggers, then drains cleanly
-    /// while keeping the singleton lock held until the pool closes.
+    /// Returns a reference to the authoritative operation tracker.
+    #[must_use]
+    pub const fn tracker(&self) -> &Arc<OperationTracker> {
+        &self.tracker
+    }
+
+    /// Binds to `addr` and serves HTTP until `shutdown_rx` triggers, then drains cleanly.
+    ///
+    /// The shutdown grace timer starts only after `shutdown_rx` triggers. If the grace
+    /// deadline expires while authoritative operations (including `spawn_blocking` storage
+    /// tasks) are still running, singleton ownership (`coordinator.lock`) is retained until
+    /// all tracked operations finish and the SQLite pool closes.
     pub async fn serve_until(
         self,
         addr: SocketAddr,
@@ -127,6 +152,13 @@ impl CoordinatorRuntime {
         ),
         CoordinatorError,
     > {
+        if self.development_mode && !addr.ip().is_loopback() {
+            return Err(CoordinatorError::InvalidInput(
+                "Phase 3 development mode must bind to a loopback address (e.g., 127.0.0.1 or [::1])"
+                    .to_owned(),
+            ));
+        }
+
         let listener = TcpListener::bind(addr).await.map_err(|e| {
             tracing::error!(error = %e, "failed to bind coordinator HTTP listener");
             CoordinatorError::Internal("failed to bind HTTP listener".to_owned())
@@ -139,29 +171,83 @@ impl CoordinatorRuntime {
         let router = self.router;
         let ready = self.ready;
         let repo = self.repo;
+        let tracker = self.tracker;
         let lock = self._lock;
         let grace = Duration::from_secs(self.shutdown_grace_secs);
 
         let handle = tokio::spawn(async move {
-            let server = axum::serve(listener, router).with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-                ready.store(false, Ordering::Release);
-            });
+            let (grace_tx, grace_rx) = oneshot::channel::<()>();
+            let shutdown_requested = Arc::new(AtomicBool::new(false));
+            let shutdown_flag = Arc::clone(&shutdown_requested);
+            let ready_for_signal = Arc::clone(&ready);
+            let server = std::future::IntoFuture::into_future(
+                axum::serve(listener, router).with_graceful_shutdown(async move {
+                    let _ = shutdown_rx.await;
+                    shutdown_flag.store(true, Ordering::Release);
+                    ready_for_signal.store(false, Ordering::Release);
+                    let _ = grace_tx.send(());
+                }),
+            );
+            tokio::pin!(server);
+            tokio::pin!(grace_rx);
 
-            let res = tokio::time::timeout(grace, server).await;
+            let outcome = tokio::select! {
+                res = &mut server => {
+                    ready.store(false, Ordering::Release);
+                    if shutdown_requested.load(Ordering::Acquire) {
+                        match res {
+                            Ok(()) => Ok(()),
+                            Err(e) => {
+                                tracing::error!(error = %e, "HTTP server exited with error during shutdown");
+                                Err(CoordinatorError::Internal("HTTP server failed during shutdown".to_owned()))
+                            }
+                        }
+                    } else {
+                        match res {
+                            Ok(()) => {
+                                tracing::error!("HTTP server exited unexpectedly without shutdown signal");
+                                Err(CoordinatorError::Internal(
+                                    "HTTP server exited unexpectedly".to_owned(),
+                                ))
+                            }
+                            Err(e) => {
+                                tracing::error!(error = %e, "HTTP server exited with error");
+                                Err(CoordinatorError::Internal("HTTP server failed".to_owned()))
+                            }
+                        }
+                    }
+                }
+                _ = &mut grace_rx => {
+                    match tokio::time::timeout(grace, &mut server).await {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(e)) => {
+                            tracing::error!(error = %e, "HTTP server exited with error during shutdown");
+                            Err(CoordinatorError::Internal("HTTP server failed during shutdown".to_owned()))
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                grace_secs = grace.as_secs(),
+                                active_operations = tracker.active_count(),
+                                "graceful shutdown timeout elapsed"
+                            );
+                            Ok(())
+                        }
+                    }
+                }
+            };
+
+            // Never release singleton ownership or close SQLite while authoritative
+            // async or blocking operations are still running.
+            if tracker.active_count() > 0 {
+                tracing::info!(
+                    active_operations = tracker.active_count(),
+                    "waiting for active authoritative operations before releasing coordinator lock"
+                );
+                tracker.wait_until_idle().await;
+            }
             repo.close().await;
             drop(lock);
-            match res {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => {
-                    tracing::error!(error = %e, "HTTP server exited with error");
-                    Err(CoordinatorError::Internal("HTTP server failed".to_owned()))
-                }
-                Err(_) => {
-                    tracing::warn!("graceful shutdown timeout elapsed");
-                    Ok(())
-                }
-            }
+            outcome
         });
 
         Ok((local_addr, handle))

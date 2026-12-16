@@ -26,6 +26,8 @@ pub enum ErrorCode {
     ChunkIntegrityFailure,
     /// Request body exceeded configured limits.
     PayloadTooLarge,
+    /// Client request stalled or timed out.
+    RequestTimeout,
     /// Required node or coordinator dependency is unavailable.
     Unavailable,
     /// Service is not yet ready to accept requests.

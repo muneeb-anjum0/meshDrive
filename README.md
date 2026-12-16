@@ -2,20 +2,21 @@
 
 MeshDrive is a self-hosted distributed storage engine written in Rust. It pools spare disk space across multiple machines into a single logical storage layer with content-addressed chunking, deduplication, encryption, and replica repair.
 
-> **Status: Phase 3 complete (coordinator, SQLite metadata, and REST API)**
+> **Status: Phase 3.1 complete (hardened coordinator, SQLite metadata, REST API, and transport boundary)**
 >
 > You can start a local MeshDrive coordinator, authenticate with a bearer token, stream-upload files into SQLite-tracked persistent deduplication and immutable local chunk storage, list/inspect/rename/delete/verify files, stream-download verified bytes, and restart the coordinator without losing committed files.
 >
 > **Not implemented yet:** Distributed storage nodes, multi-node replication, XChaCha20-Poly1305 encryption, physical garbage collection, the full CLI, and the React web UI are still ahead in Phases 4 through 9. Phase 3 runs in explicit development mode (`development_plaintext_v1`) bound to loopback only, so do not store sensitive files with it yet.
 
-## Current Architecture (Phase 3)
+## Current Architecture (Phase 3.1)
 
 ```mermaid
 flowchart LR
     CLIENT["HTTP Client (Bearer Token)"] -->|"/api/v1/"| API["Axum REST API"]
-    API --> SVC["Coordinator Services"]
+    API --> SVC["Coordinator Services (MDDEV01\\0 Encode/Decode)"]
     SVC --> DB[("SQLite (WAL + FULL)")]
-    SVC -->|"spawn_blocking (bounded)"| STORE["LocalPayloadStore (hard_link + sync_all)"]
+    SVC --> PT["PayloadTransport (Opaque Bytes)"]
+    PT -->|"spawn_blocking (bounded)"| STORE["LocalPayloadStore (hard_link + sync_all)"]
 ```
 
 ## Build, Test, and Demonstrations
@@ -76,7 +77,7 @@ flowchart TB
 - [Architecture Overview](docs/architecture/overview.md) and [System Invariants](docs/architecture/invariants.md)
 - [Metadata Model](docs/architecture/metadata-model.md) and [Storage Format](docs/architecture/storage-format.md)
 - [Client API](docs/api/client-api.md) and [Security Threat Model](docs/security/threat-model.md)
-- [Roadmap](docs/roadmap.md) and [Phase 3 Report](docs/phases/phase-03-report.md)
+- [Roadmap](docs/roadmap.md), [Phase 3 Report](docs/phases/phase-03-report.md), and [Phase 3.1 Report](docs/phases/phase-03.1-report.md)
 
 ## Contributing
 

@@ -26,6 +26,10 @@ pub const DEFAULT_DB_MAX_CONNECTIONS: u32 = 8;
 pub const DEFAULT_CLAIM_LEASE_SECS: i64 = 300;
 /// Default graceful shutdown timeout in seconds.
 pub const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
+/// Default upload body idle timeout in seconds.
+pub const DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS: u64 = 30;
+/// Maximum allowed upload body idle timeout in seconds (24 hours).
+pub const MAX_UPLOAD_IDLE_TIMEOUT_SECS: u64 = 86_400;
 
 /// Configuration for the MeshDrive Coordinator service.
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +75,9 @@ pub struct CoordinatorConfig {
     /// Graceful shutdown grace period in seconds.
     #[serde(default = "default_shutdown_grace_secs")]
     pub shutdown_grace_secs: u64,
+    /// Upload body idle timeout in seconds (resets only on non-empty body progress).
+    #[serde(default = "default_upload_idle_timeout_secs")]
+    pub upload_idle_timeout_secs: u64,
     /// Structured logging level.
     #[serde(default)]
     pub log_level: LogLevel,
@@ -106,6 +113,9 @@ const fn default_claim_lease_secs() -> i64 {
 const fn default_shutdown_grace_secs() -> u64 {
     DEFAULT_SHUTDOWN_GRACE_SECS
 }
+const fn default_upload_idle_timeout_secs() -> u64 {
+    DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS
+}
 
 impl CoordinatorConfig {
     /// Creates a minimal validated development configuration for a given state and payload directory.
@@ -126,6 +136,7 @@ impl CoordinatorConfig {
             db_max_connections: DEFAULT_DB_MAX_CONNECTIONS,
             claim_lease_secs: DEFAULT_CLAIM_LEASE_SECS,
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
+            upload_idle_timeout_secs: DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS,
             log_level: LogLevel::Info,
         }
     }
@@ -170,6 +181,13 @@ impl CoordinatorConfig {
             return Err(CoordinatorError::InvalidInput(
                 "claim_lease_secs must be positive".to_owned(),
             ));
+        }
+        if self.upload_idle_timeout_secs == 0
+            || self.upload_idle_timeout_secs > MAX_UPLOAD_IDLE_TIMEOUT_SECS
+        {
+            return Err(CoordinatorError::InvalidInput(format!(
+                "upload_idle_timeout_secs must be between 1 and {MAX_UPLOAD_IDLE_TIMEOUT_SECS}"
+            )));
         }
         let _ = ByteCount::new(self.max_upload_bytes).to_sqlite_i64()?;
         if let Some(tok) = &self.admin_token

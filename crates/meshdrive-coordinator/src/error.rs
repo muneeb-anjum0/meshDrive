@@ -25,6 +25,8 @@ pub enum CoordinatorError {
     IdempotencyConflict(String),
     /// Request body exceeded configured upload or metadata limits.
     PayloadTooLarge(String),
+    /// Client upload stalled past the configured idle timeout.
+    RequestTimeout(String),
     /// Stored chunk or manifest failed cryptographic/structural verification.
     IntegrityFailure(String),
     /// Service not ready or concurrency limit reached.
@@ -42,6 +44,7 @@ impl std::fmt::Display for CoordinatorError {
             Self::Conflict(m) => write!(f, "conflict: {m}"),
             Self::IdempotencyConflict(m) => write!(f, "idempotency conflict: {m}"),
             Self::PayloadTooLarge(m) => write!(f, "payload too large: {m}"),
+            Self::RequestTimeout(m) => write!(f, "request timeout: {m}"),
             Self::IntegrityFailure(m) => write!(f, "integrity failure: {m}"),
             Self::ServiceUnavailable(m) => write!(f, "service unavailable: {m}"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
@@ -116,6 +119,11 @@ impl CoordinatorError {
             Self::PayloadTooLarge(m) => (
                 StatusCode::PAYLOAD_TOO_LARGE,
                 ErrorCode::PayloadTooLarge,
+                m.clone(),
+            ),
+            Self::RequestTimeout(m) => (
+                StatusCode::REQUEST_TIMEOUT,
+                ErrorCode::RequestTimeout,
                 m.clone(),
             ),
             Self::IntegrityFailure(m) => (

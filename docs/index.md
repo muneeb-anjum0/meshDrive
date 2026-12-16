@@ -1,6 +1,6 @@
 # MeshDrive Documentation Index
 
-> **Project Status:** Phase 0 — Architecture & Engineering Specification Complete (Pre-Implementation).
+> **Project Status:** Phase 3.1 Complete (Coordinator Hardening & Transport Boundary). Phase 4 Next.
 
 ## Product & Roadmap
 - [Product Requirements & MVP Scope](product/requirements.md)
@@ -46,9 +46,11 @@
 - [ADR-0010: Phase 1 Architectural Corrections](adr/0010-phase-01-architecture-corrections.md)
 - [ADR-0011: Phase 2 Local Storage Engine & Development Format](adr/0011-phase-02-local-storage-engine.md)
 - [ADR-0012: Phase 3 Coordinator, SQLx & Singleton Lock](adr/0012-phase-03-coordinator-metadata.md)
+- [ADR-0013: Phase 3.1 Coordinator Hardening & Storage Transport](adr/0013-phase-03.1-coordinator-hardening.md)
 
 ## Phase Reports
 - [Phase 0 Completion Report](phases/phase-00-report.md)
 - [Phase 1 Completion Report](phases/phase-01-report.md)
 - [Phase 2 Completion Report](phases/phase-02-report.md)
 - [Phase 3 Completion Report](phases/phase-03-report.md)
+- [Phase 3.1 Hardening Report](phases/phase-03.1-report.md)

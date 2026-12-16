@@ -89,8 +89,8 @@ erDiagram
 | Debug & Release builds | `cargo build --workspace --locked` & `--release --locked` | **Pass** |
 | Local & Coordinator demos | `cargo run -p meshdrive-storage --example local_demo --locked` & `meshdrive-coordinator --example coordinator_demo --locked` | **Pass** |
 
-## M. Acceptance Criteria (§52)
-All 72 Phase 3 criteria are satisfied and verified against the test suites above.
+## M. Acceptance Criteria
+See [Phase 3.1 Completion Report](phase-03.1-report.md) for the reconciled acceptance status and verification evidence (the original 72-item checklist text is not stored in this repository).
 
 ## N. Git Status
 Implemented on `feat/phase-03-coordinator-metadata` branched from `main` (`d40fdbc`); ready for commit/push upon authorization.

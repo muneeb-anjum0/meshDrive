@@ -3,25 +3,27 @@
 
 use std::collections::HashMap;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use meshdrive_core::{
     ByteCount, ChunkGenerationId, ChunkId, ChunkSize, FileId, FileManifestBuilder,
-    IncrementalPlaintextHasher, PlaintextDigest, UploadId, hash_plaintext_chunk,
+    IncrementalPlaintextHasher, PlaintextDigest, UploadId, hash_payload, hash_plaintext_chunk,
 };
 use meshdrive_protocol::{
     FileInspectResponse, FileListResponse, FileMetadata, TransferListResponse, UploadStatus,
     VerificationStatus, VerifyFileResponse,
 };
+use meshdrive_storage::{decode_dev_payload, encode_dev_payload};
 use tokio::sync::{Notify, Semaphore};
 
 use crate::config::CoordinatorConfig;
 use crate::error::CoordinatorError;
+use crate::lock::OperationTracker;
 use crate::metadata::{ChunkResolution, IdempotencyLookup, MetadataRepository};
-use crate::storage::LocalPayloadAdapter;
+use crate::storage::PayloadTransport;
 
 /// Maximum manifest entries returned by default in `GET /api/v1/files/{id}`.
 pub const DEFAULT_INSPECT_MANIFEST_LIMIT: u32 = 1_000;
@@ -111,13 +113,15 @@ pub fn compute_request_fingerprint(
 #[derive(Clone)]
 pub struct CoordinatorServices {
     repo: MetadataRepository,
-    storage: LocalPayloadAdapter,
+    storage: Arc<dyn PayloadTransport>,
+    tracker: Arc<OperationTracker>,
     chunk_size: ChunkSize,
     max_upload_bytes: ByteCount,
     claim_lease_secs: i64,
+    upload_idle_timeout: Duration,
     upload_permits: Arc<Semaphore>,
     download_permits: Arc<Semaphore>,
-    claim_waiters: Arc<Mutex<HashMap<PlaintextDigest, Arc<Notify>>>>,
+    claim_waiters: Arc<Mutex<HashMap<PlaintextDigest, Weak<Notify>>>>,
     fault_hook: Option<FaultHook>,
 }
 
@@ -135,16 +139,19 @@ impl CoordinatorServices {
     #[must_use]
     pub fn new(
         repo: MetadataRepository,
-        storage: LocalPayloadAdapter,
+        storage: Arc<dyn PayloadTransport>,
+        tracker: Arc<OperationTracker>,
         chunk_size: ChunkSize,
         config: &CoordinatorConfig,
     ) -> Self {
         Self {
             repo,
             storage,
+            tracker,
             chunk_size,
             max_upload_bytes: ByteCount::new(config.max_upload_bytes),
             claim_lease_secs: config.claim_lease_secs,
+            upload_idle_timeout: Duration::from_secs(config.upload_idle_timeout_secs),
             upload_permits: Arc::new(Semaphore::new(config.max_concurrent_uploads)),
             download_permits: Arc::new(Semaphore::new(config.max_concurrent_downloads)),
             claim_waiters: Arc::new(Mutex::new(HashMap::new())),
@@ -197,6 +204,7 @@ impl CoordinatorServices {
             )));
         }
 
+        let _op_guard = self.tracker.enter();
         let _permit = self
             .upload_permits
             .clone()
@@ -231,6 +239,13 @@ impl CoordinatorServices {
             IdempotencyLookup::StartedNew(id) => id,
         };
 
+        let mut cleanup_guard = UploadCleanupGuard {
+            upload_id,
+            repo: self.repo.clone(),
+            tracker: Arc::clone(&self.tracker),
+            finished: false,
+        };
+
         self.check_fault(CoordinatorFaultPoint::AfterUploadCreate)?;
 
         let result = self
@@ -244,21 +259,33 @@ impl CoordinatorServices {
             .await;
 
         match result {
-            Ok(meta) => Ok((meta, true)),
+            Ok(meta) => {
+                cleanup_guard.finished = true;
+                Ok((meta, true))
+            }
             Err(err) => {
+                cleanup_guard.finished = true;
                 let (code, msg) = match &err {
                     CoordinatorError::InvalidInput(m) => ("INVALID_INPUT", m.as_str()),
                     CoordinatorError::PayloadTooLarge(m) => ("PAYLOAD_TOO_LARGE", m.as_str()),
+                    CoordinatorError::RequestTimeout(m) => ("REQUEST_TIMEOUT", m.as_str()),
                     CoordinatorError::Conflict(m) => ("CONFLICT", m.as_str()),
                     CoordinatorError::IntegrityFailure(m) => {
                         ("CHUNK_INTEGRITY_FAILURE", m.as_str())
                     }
                     _ => ("UPLOAD_FAILED", "upload failed before commit"),
                 };
-                let _ = self
+                if let Err(cleanup_err) = self
                     .repo
                     .mark_upload_terminal_failure(upload_id, "FAILED", code, msg)
-                    .await;
+                    .await
+                {
+                    tracing::error!(
+                        error = %cleanup_err,
+                        upload_id = %upload_id,
+                        "failed to mark failed upload terminal state"
+                    );
+                }
                 Err(err)
             }
         }
@@ -284,14 +311,29 @@ impl CoordinatorServices {
         let mut total_received = ByteCount::ZERO;
         let mut chunk_index: u64 = 0;
         let mut next_offset = ByteCount::ZERO;
+        let mut idle_deadline = tokio::time::Instant::now() + self.upload_idle_timeout;
 
-        while let Some(frame_res) = body_stream.next().await {
+        loop {
+            let frame_opt = tokio::select! {
+                res = body_stream.next() => res,
+                () = tokio::time::sleep_until(idle_deadline) => {
+                    return Err(CoordinatorError::RequestTimeout(
+                        "upload stalled: no body data received before idle timeout".to_owned(),
+                    ));
+                }
+            };
+
+            let Some(frame_res) = frame_opt else {
+                break;
+            };
             let frame = frame_res.map_err(|e| {
                 CoordinatorError::InvalidInput(format!("request stream error: {e}"))
             })?;
             if frame.is_empty() {
+                // Empty frames do not constitute meaningful progress and must not reset the idle timer.
                 continue;
             }
+            idle_deadline = tokio::time::Instant::now() + self.upload_idle_timeout;
 
             let mut slice = frame.as_ref();
             while !slice.is_empty() {
@@ -344,6 +386,8 @@ impl CoordinatorServices {
                     self.repo
                         .update_upload_progress(upload_id, next_offset)
                         .await?;
+                    // Exclude storage processing time from client body idle timeout.
+                    idle_deadline = tokio::time::Instant::now() + self.upload_idle_timeout;
                 }
             }
         }
@@ -444,16 +488,25 @@ impl CoordinatorServices {
                     generation_id,
                     claim_attempt_id,
                 } => {
+                    let claim_guard = ClaimWaiterGuard {
+                        services: self,
+                        digest: plaintext_digest,
+                        disarmed: false,
+                    };
                     self.check_fault(CoordinatorFaultPoint::AfterClaimPersist)?;
                     self.check_fault(CoordinatorFaultPoint::BeforePayloadPublish)?;
-                    let put_res = self.storage.put_dev_chunk(generation_id, plaintext).await;
-                    let (payload_digest, payload_len, _) = match put_res {
-                        Ok(res) => res,
-                        Err(err) => {
-                            self.notify_and_remove_waiter(plaintext_digest);
-                            return Err(err);
-                        }
-                    };
+
+                    let encoded = encode_dev_payload(&plaintext);
+                    let payload_len = ByteCount::new(encoded.len() as u64);
+                    let payload_digest = hash_payload(&encoded);
+                    self.storage
+                        .put_immutable_payload(
+                            generation_id,
+                            payload_len,
+                            payload_digest,
+                            Bytes::from(encoded),
+                        )
+                        .await?;
                     self.check_fault(CoordinatorFaultPoint::AfterPayloadPublish)?;
 
                     self.check_fault(CoordinatorFaultPoint::BeforeGenActivate)?;
@@ -467,7 +520,7 @@ impl CoordinatorServices {
                             payload_len,
                         )
                         .await?;
-                    self.notify_and_remove_waiter(plaintext_digest);
+                    drop(claim_guard);
                     if !activated {
                         return Err(CoordinatorError::Conflict(
                             "chunk creation claim was superseded before activation".to_owned(),
@@ -496,11 +549,13 @@ impl CoordinatorServices {
             .claim_waiters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(
-            guard
-                .entry(digest)
-                .or_insert_with(|| Arc::new(Notify::new())),
-        )
+        guard.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = guard.get(&digest).and_then(Weak::upgrade) {
+            return existing;
+        }
+        let notify = Arc::new(Notify::new());
+        guard.insert(digest, Arc::downgrade(&notify));
+        notify
     }
 
     fn notify_and_remove_waiter(&self, digest: PlaintextDigest) {
@@ -509,7 +564,7 @@ impl CoordinatorServices {
                 .claim_waiters
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.remove(&digest)
+            guard.remove(&digest).and_then(|weak| weak.upgrade())
         };
         if let Some(w) = waiter {
             w.notify_waiters();
@@ -523,6 +578,7 @@ impl CoordinatorServices {
         offset: Option<u32>,
         search: Option<&str>,
     ) -> Result<FileListResponse, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         let limit = validate_page_limit(limit)?;
         let offset = offset.unwrap_or(0);
         self.repo.list_files(limit, offset, search).await
@@ -533,6 +589,7 @@ impl CoordinatorServices {
         &self,
         file_id: FileId,
     ) -> Result<FileInspectResponse, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         self.repo
             .inspect_file(file_id, DEFAULT_INSPECT_MANIFEST_LIMIT)
             .await
@@ -544,17 +601,20 @@ impl CoordinatorServices {
         file_id: FileId,
         new_name: &str,
     ) -> Result<FileMetadata, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         let validated = validate_filename(new_name)?;
         self.repo.rename_file(file_id, &validated).await
     }
 
     /// Logically deletes a file without physically removing shared chunks.
     pub async fn delete_file(&self, file_id: FileId) -> Result<FileMetadata, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         self.repo.soft_delete_file(file_id).await
     }
 
     /// Inspects one upload operation.
     pub async fn get_upload(&self, upload_id: UploadId) -> Result<UploadStatus, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         self.repo.get_upload_status(upload_id).await
     }
 
@@ -564,6 +624,7 @@ impl CoordinatorServices {
         limit: Option<u32>,
         offset: Option<u32>,
     ) -> Result<TransferListResponse, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         let limit = validate_page_limit(limit)?;
         let offset = offset.unwrap_or(0);
         self.repo.list_uploads(limit, offset).await
@@ -574,6 +635,7 @@ impl CoordinatorServices {
         &self,
         file_id: FileId,
     ) -> Result<VerifyFileResponse, CoordinatorError> {
+        let _op_guard = self.tracker.enter();
         let (file, chunks) = match self.repo.get_committed_file_chunks(file_id).await {
             Ok(res) => res,
             Err(CoordinatorError::IntegrityFailure(msg)) => {
@@ -593,9 +655,9 @@ impl CoordinatorServices {
         let mut file_hasher = IncrementalPlaintextHasher::new();
 
         for chunk in chunks {
-            let plaintext = match self
+            let raw = match self
                 .storage
-                .get_verified_dev_chunk(
+                .get_verified_payload(
                     chunk.generation_id,
                     chunk.payload_length,
                     chunk.payload_digest,
@@ -619,8 +681,21 @@ impl CoordinatorServices {
                 Err(e) => return Err(e),
             };
 
+            let plaintext = match decode_dev_payload(&raw) {
+                Ok(pt) => pt,
+                Err(_) => {
+                    return Ok(VerifyFileResponse {
+                        file_id,
+                        status: VerificationStatus::Corrupted,
+                        verified_chunks,
+                        total_chunks,
+                        message: format!("chunk {} payload envelope invalid", chunk.chunk_index),
+                    });
+                }
+            };
+
             if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
-                || hash_plaintext_chunk(&plaintext) != chunk.plaintext_digest
+                || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
             {
                 return Ok(VerifyFileResponse {
                     file_id,
@@ -631,7 +706,7 @@ impl CoordinatorServices {
                 });
             }
 
-            file_hasher.update(&plaintext);
+            file_hasher.update(plaintext);
             verified_chunks += 1;
         }
 
@@ -665,6 +740,7 @@ impl CoordinatorServices {
         ),
         CoordinatorError,
     > {
+        let op_guard = self.tracker.enter();
         let permit = self
             .download_permits
             .clone()
@@ -676,7 +752,7 @@ impl CoordinatorServices {
             })?;
 
         let (file, chunks) = self.repo.get_committed_file_chunks(file_id).await?;
-        let storage = self.storage.clone();
+        let storage = Arc::clone(&self.storage);
         let expected_size = file.size_bytes;
         let expected_digest = file.file_plaintext_digest;
 
@@ -686,48 +762,105 @@ impl CoordinatorServices {
                 storage,
                 IncrementalPlaintextHasher::new(),
                 ByteCount::ZERO,
-                Some(permit),
+                Some((permit, op_guard)),
                 false,
             ),
-            move |(mut iter, storage, mut hasher, mut sent, permit, done)| async move {
+            move |(mut iter, storage, mut hasher, mut sent, guards, done)| async move {
                 if done {
-                    drop(permit);
+                    drop(guards);
                     return Ok(None);
                 }
 
                 if let Some(chunk) = iter.next() {
-                    let plaintext = storage
-                        .get_verified_dev_chunk(
+                    let raw = storage
+                        .get_verified_payload(
                             chunk.generation_id,
                             chunk.payload_length,
                             chunk.payload_digest,
                         )
                         .await?;
+                    let plaintext = decode_dev_payload(&raw)?;
                     if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
-                        || hash_plaintext_chunk(&plaintext) != chunk.plaintext_digest
+                        || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
                     {
                         return Err(CoordinatorError::IntegrityFailure(
                             "chunk plaintext verification failed during download".to_owned(),
                         ));
                     }
 
-                    hasher.update(&plaintext);
+                    hasher.update(plaintext);
                     sent = sent.checked_add(chunk.plaintext_length)?;
-                    let bytes = Bytes::from(plaintext);
-                    Ok(Some((bytes, (iter, storage, hasher, sent, permit, false))))
+                    let bytes = Bytes::copy_from_slice(plaintext);
+                    Ok(Some((bytes, (iter, storage, hasher, sent, guards, false))))
                 } else {
                     if sent != expected_size || hasher.finalize() != expected_digest {
                         return Err(CoordinatorError::IntegrityFailure(
                             "reconstructed file size or digest mismatch".to_owned(),
                         ));
                     }
-                    drop(permit);
+                    drop(guards);
                     Ok(None)
                 }
             },
         );
 
         Ok((file, Box::pin(stream)))
+    }
+}
+
+/// Ensures an upload dropped/cancelled before terminal state is safely aborted in SQLite
+/// while holding an [`OperationGuard`] so singleton ownership is preserved during cleanup.
+struct UploadCleanupGuard {
+    upload_id: UploadId,
+    repo: MetadataRepository,
+    tracker: Arc<OperationTracker>,
+    finished: bool,
+}
+
+impl Drop for UploadCleanupGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let upload_id = self.upload_id;
+        let repo = self.repo.clone();
+        let op_guard = self.tracker.enter();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _op_guard = op_guard;
+                if let Err(err) = repo
+                    .mark_upload_terminal_failure(
+                        upload_id,
+                        "ABORTED",
+                        "UPLOAD_CANCELLED",
+                        "upload cancelled before commit",
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        error = %err,
+                        upload_id = %upload_id,
+                        "failed to abort cancelled upload"
+                    );
+                }
+            });
+        }
+    }
+}
+
+/// Ensures concurrent waiters for a `CREATING` chunk are woken if the creator errors or is cancelled.
+struct ClaimWaiterGuard<'a> {
+    services: &'a CoordinatorServices,
+    digest: PlaintextDigest,
+    disarmed: bool,
+}
+
+impl Drop for ClaimWaiterGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            self.disarmed = true;
+            self.services.notify_and_remove_waiter(self.digest);
+        }
     }
 }
 
