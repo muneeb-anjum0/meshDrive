@@ -1,5 +1,32 @@
 # Upload Pipeline & Concurrent Deduplication
 
+## Phase 4 implementation
+
+New generations require WRITING before PUT and CONFIRMED before activation. Deduplicated generations require remote verification. A failed node request cannot select a local fallback.
+
+```mermaid
+sequenceDiagram
+    Client->>Coordinator: POST file stream
+    loop Each plaintext chunk
+        Coordinator->>SQLite: Resolve digest and generation
+        alt Existing active generation
+            Coordinator->>Node: Verify confirmed object
+            Node-->>Coordinator: Generation, length and digest evidence
+        else New generation
+            Coordinator->>SQLite: Claim and record WRITING
+            Coordinator->>Node: PUT encoded object with expected owner
+            Node-->>Coordinator: Durable receipt or reconciled verification
+            Coordinator->>SQLite: Confirm and activate
+        end
+    end
+    Coordinator->>SQLite: Check receipts and commit manifest
+    Coordinator-->>Client: File ID on success
+```
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Future design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Upload Sequence

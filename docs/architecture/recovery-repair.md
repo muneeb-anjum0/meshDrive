@@ -103,7 +103,7 @@ sequenceDiagram
     Upload->>DB: Tx: Create new Gen-2 (UUIDv4) state = CREATING
     Upload->>Node: PUT /internal/v1/chunks/{Gen-2}
     GC->>Node: Delayed DELETE /internal/v1/chunks/{Gen-1}
-    Note over Node: Gen-1 deleted; Gen-2 is untouched (distinct UUID)
+    Note over Node: Deleting Gen-1 leaves Gen-2 intact because their UUIDs differ
 ```
 
 ---

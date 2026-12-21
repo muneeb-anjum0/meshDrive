@@ -48,7 +48,7 @@ async fn main() -> ExitCode {
     };
 
     let (tx, rx) = oneshot::channel();
-    let (bound, handle) = match runtime.serve_until(bind_addr, rx).await {
+    let (bound, mut handle) = match runtime.serve_until(bind_addr, rx).await {
         Ok(res) => res,
         Err(err) => {
             tracing::error!(error = %err, "failed to start HTTP listener");
@@ -58,9 +58,29 @@ async fn main() -> ExitCode {
 
     tracing::info!(address = %bound, "MeshDrive coordinator listening");
 
-    if let Err(err) = tokio::signal::ctrl_c().await {
-        tracing::error!(error = %err, "signal handler error");
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = &mut handle => {
+            tracing::error!("HTTP driver stopped before shutdown was requested");
+            return ExitCode::from(1);
+        }
+        () = ctrl_c => {}
+        () = terminate => {}
     }
+
     tracing::info!("shutdown signal received; draining requests");
     let _ = tx.send(());
 

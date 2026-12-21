@@ -1,5 +1,15 @@
 # Deployment Architecture
 
+## Phase 4 implementation
+
+Run python3 deploy/demo.py --cluster "$HOME/meshdrive-lab" after building the workspace. The generator creates mode-restricted configs, verifier files, credentials and four independent bind mounts. Only the coordinator publishes a randomly chosen loopback port. The containers use the invoking UID and GID. The image build context contains the stripped host executable and its dynamic libraries. Rebuild on the target Linux architecture. The Cargo dependencies are locked, while glibc comes from the build host.
+
+From the generated directory, use `docker compose config -q`, `docker compose stop` and `docker compose start`. Use `docker compose down --rmi local` to remove containers, networks and project images while preserving bind mounts. Recreate with `docker compose up --build -d`. Even down -v leaves these bind mounts intact. To permanently destroy a disposable lab after down, confirm the path and contents first, then use `cd "$HOME" && rm -ri -- meshdrive-lab`. Never delete a live node directory. Three containers on one disk share the risk of disk loss.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Local Development Cluster (3-Node Docker Compose)
@@ -7,7 +17,7 @@
 ```mermaid
 flowchart TB
     subgraph HOST["Single Development Machine"]
-        C["Coordinator Container (:8080 -> localhost)"]
+        C["Coordinator Container (random loopback port)"]
         M[("Coordinator SQLite Volume")]
         A["Node A Container"]
         B["Node B Container"]

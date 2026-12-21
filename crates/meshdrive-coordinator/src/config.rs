@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use meshdrive_core::{
-    ByteCount, ChunkSize, CoreError, LogLevel, SecretString, config::DEFAULT_CHUNK_SIZE_BYTES,
+    ByteCount, ChunkSize, LogLevel, SecretString, config::DEFAULT_CHUNK_SIZE_BYTES,
 };
 use serde::Deserialize;
 
@@ -30,6 +30,36 @@ pub const DEFAULT_SHUTDOWN_GRACE_SECS: u64 = 10;
 pub const DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS: u64 = 30;
 /// Maximum allowed upload body idle timeout in seconds (24 hours).
 pub const MAX_UPLOAD_IDLE_TIMEOUT_SECS: u64 = 86_400;
+/// Default node health polling interval in seconds.
+pub const DEFAULT_HEALTH_POLL_INTERVAL_SECS: u64 = 5;
+/// Default consecutive health failures before marking a node `OFFLINE`.
+pub const DEFAULT_HEALTH_FAILURE_THRESHOLD: u32 = 3;
+/// Default outbound remote node HTTP request timeout in seconds.
+pub const DEFAULT_REMOTE_REQUEST_TIMEOUT_SECS: u64 = 15;
+/// Default health observation staleness threshold in seconds.
+pub const DEFAULT_HEALTH_STALE_AFTER_SECS: u64 = 30;
+
+/// Coordinator storage operating mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageMode {
+    /// Phase 2/3 single-node local `LocalPayloadStore`.
+    #[default]
+    LocalDevelopment,
+    /// Phase 4 distributed storage nodes over `/internal/v1/`.
+    RemoteCluster,
+}
+
+impl StorageMode {
+    /// Returns the canonical SQLite string representation.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalDevelopment => "local_development",
+            Self::RemoteCluster => "remote_cluster",
+        }
+    }
+}
 
 /// Configuration for the MeshDrive Coordinator service.
 #[derive(Debug, Clone, Deserialize)]
@@ -78,6 +108,27 @@ pub struct CoordinatorConfig {
     /// Upload body idle timeout in seconds (resets only on non-empty body progress).
     #[serde(default = "default_upload_idle_timeout_secs")]
     pub upload_idle_timeout_secs: u64,
+    /// Storage operating mode (`local_development` or `remote_cluster`).
+    #[serde(default)]
+    pub storage_mode: StorageMode,
+    /// Allows binding to non-loopback container interfaces inside isolated Docker networks.
+    #[serde(default)]
+    pub allow_docker_network_bind: bool,
+    /// Allows enrolling storage-node endpoints using Docker service hostnames.
+    #[serde(default)]
+    pub allow_docker_node_endpoints: bool,
+    /// Interval in seconds between background node health polls.
+    #[serde(default = "default_health_poll_interval_secs")]
+    pub health_poll_interval_secs: u64,
+    /// Consecutive failed health polls before transitioning `UNREACHABLE` -> `OFFLINE`.
+    #[serde(default = "default_health_failure_threshold")]
+    pub health_failure_threshold: u32,
+    /// Outbound HTTP request timeout in seconds for storage-node calls.
+    #[serde(default = "default_remote_request_timeout_secs")]
+    pub remote_request_timeout_secs: u64,
+    /// Maximum age in seconds before a node's health observation is considered stale.
+    #[serde(default = "default_health_stale_after_secs")]
+    pub health_stale_after_secs: u64,
     /// Structured logging level.
     #[serde(default)]
     pub log_level: LogLevel,
@@ -116,6 +167,18 @@ const fn default_shutdown_grace_secs() -> u64 {
 const fn default_upload_idle_timeout_secs() -> u64 {
     DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS
 }
+const fn default_health_poll_interval_secs() -> u64 {
+    DEFAULT_HEALTH_POLL_INTERVAL_SECS
+}
+const fn default_health_failure_threshold() -> u32 {
+    DEFAULT_HEALTH_FAILURE_THRESHOLD
+}
+const fn default_remote_request_timeout_secs() -> u64 {
+    DEFAULT_REMOTE_REQUEST_TIMEOUT_SECS
+}
+const fn default_health_stale_after_secs() -> u64 {
+    DEFAULT_HEALTH_STALE_AFTER_SECS
+}
 
 impl CoordinatorConfig {
     /// Creates a minimal validated development configuration for a given state and payload directory.
@@ -137,13 +200,21 @@ impl CoordinatorConfig {
             claim_lease_secs: DEFAULT_CLAIM_LEASE_SECS,
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
             upload_idle_timeout_secs: DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS,
+            storage_mode: StorageMode::LocalDevelopment,
+            allow_docker_network_bind: false,
+            allow_docker_node_endpoints: false,
+            health_poll_interval_secs: DEFAULT_HEALTH_POLL_INTERVAL_SECS,
+            health_failure_threshold: DEFAULT_HEALTH_FAILURE_THRESHOLD,
+            remote_request_timeout_secs: DEFAULT_REMOTE_REQUEST_TIMEOUT_SECS,
+            health_stale_after_secs: DEFAULT_HEALTH_STALE_AFTER_SECS,
             log_level: LogLevel::Info,
         }
     }
 
     /// Parses and validates a [`CoordinatorConfig`] from TOML text.
     pub fn from_toml_str(toml_str: &str) -> Result<Self, CoordinatorError> {
-        let cfg: Self = toml::from_str(toml_str).map_err(CoreError::from)?;
+        let cfg: Self = toml::from_str(toml_str)
+            .map_err(|_| CoordinatorError::InvalidInput("invalid TOML configuration".into()))?;
         cfg.validate(false)?;
         Ok(cfg)
     }
@@ -157,9 +228,9 @@ impl CoordinatorConfig {
                 "Phase 3 stores unencrypted development payloads; `development_mode = true` must be explicitly enabled".to_owned(),
             ));
         }
-        if !self.bind_addr.ip().is_loopback() {
+        if !self.allow_docker_network_bind && !self.bind_addr.ip().is_loopback() {
             return Err(CoordinatorError::InvalidInput(
-                "Phase 3 development mode must bind to a loopback address (e.g., 127.0.0.1)"
+                "coordinator bind_addr must be loopback unless allow_docker_network_bind = true"
                     .to_owned(),
             ));
         }
@@ -188,6 +259,23 @@ impl CoordinatorConfig {
             return Err(CoordinatorError::InvalidInput(format!(
                 "upload_idle_timeout_secs must be between 1 and {MAX_UPLOAD_IDLE_TIMEOUT_SECS}"
             )));
+        }
+        if self.health_poll_interval_secs == 0
+            || [
+                self.health_poll_interval_secs,
+                self.health_stale_after_secs,
+                self.remote_request_timeout_secs,
+                self.shutdown_grace_secs,
+            ]
+            .iter()
+            .any(|v| *v > 86400)
+            || self.health_failure_threshold == 0
+            || self.remote_request_timeout_secs == 0
+            || self.health_stale_after_secs == 0
+        {
+            return Err(CoordinatorError::InvalidInput(
+                "health and remote timeout settings must be positive".to_owned(),
+            ));
         }
         let _ = ByteCount::new(self.max_upload_bytes).to_sqlite_i64()?;
         if let Some(tok) = &self.admin_token

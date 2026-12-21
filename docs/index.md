@@ -1,6 +1,6 @@
 # MeshDrive Documentation Index
 
-> **Project Status:** Phase 3.1 Complete (Coordinator Hardening & Transport Boundary). Phase 4 Next.
+[Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
 
 ## Product & Roadmap
 - [Product Requirements & MVP Scope](product/requirements.md)
@@ -47,6 +47,7 @@
 - [ADR-0011: Phase 2 Local Storage Engine & Development Format](adr/0011-phase-02-local-storage-engine.md)
 - [ADR-0012: Phase 3 Coordinator, SQLx & Singleton Lock](adr/0012-phase-03-coordinator-metadata.md)
 - [ADR-0013: Phase 3.1 Coordinator Hardening & Storage Transport](adr/0013-phase-03.1-coordinator-hardening.md)
+- [ADR 0014 Remote storage](adr/0014-remote-storage.md)
 
 ## Phase Reports
 - [Phase 0 Completion Report](phases/phase-00-report.md)
@@ -54,3 +55,4 @@
 - [Phase 2 Completion Report](phases/phase-02-report.md)
 - [Phase 3 Completion Report](phases/phase-03-report.md)
 - [Phase 3.1 Hardening Report](phases/phase-03.1-report.md)
+- [Phase 4 audit](phases/phase-04-report.md)

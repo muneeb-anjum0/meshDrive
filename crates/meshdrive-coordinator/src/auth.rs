@@ -1,7 +1,7 @@
 //! Administrative bearer-token authentication with constant-time verification.
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -11,9 +11,43 @@ use subtle::ConstantTimeEq;
 use crate::error::CoordinatorError;
 
 /// Verifies administrative bearer credentials in constant time without logging secrets.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AdminCredential {
     token_hash: [u8; 32],
+}
+
+impl std::fmt::Debug for AdminCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AdminCredential([REDACTED])")
+    }
+}
+
+/// The parent directory is service-owned. Check the opened inode before reading.
+pub(crate) fn read_private_token(path: &Path) -> Result<SecretString, CoordinatorError> {
+    use std::os::unix::fs::MetadataExt;
+    let invalid = || CoordinatorError::InvalidInput("expected private regular token file".into());
+    let before = fs::symlink_metadata(path).map_err(|_| invalid())?;
+    if !before.is_file() {
+        return Err(invalid());
+    }
+    let file = fs::File::open(path).map_err(|_| invalid())?;
+    let meta = file.metadata().map_err(|_| invalid())?;
+    if !meta.is_file()
+        || meta.mode() & 0o077 != 0
+        || meta.nlink() != 1
+        || (before.dev(), before.ino()) != (meta.dev(), meta.ino())
+    {
+        return Err(invalid());
+    }
+    let mut raw = String::new();
+    file.take(4097)
+        .read_to_string(&mut raw)
+        .map_err(|_| invalid())?;
+    let token = raw.trim();
+    if raw.len() > 4096 || token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
+        return Err(invalid());
+    }
+    Ok(SecretString::new(token))
 }
 
 impl AdminCredential {
@@ -36,18 +70,9 @@ impl AdminCredential {
 
         let token_path = state_dir.join("admin.token");
         if token_path.exists() {
-            let content = fs::read_to_string(&token_path).map_err(|e| {
-                tracing::error!(error = %e, "failed to read admin token file");
-                CoordinatorError::Internal("failed to read admin token".to_owned())
-            })?;
-            let trimmed = content.trim();
-            if trimmed.is_empty() {
-                return Err(CoordinatorError::InvalidInput(
-                    "stored admin.token file is empty".to_owned(),
-                ));
-            }
-            let hash = *blake3::hash(trimmed.as_bytes()).as_bytes();
-            return Ok((Self { token_hash: hash }, Some(SecretString::new(trimmed))));
+            let token = read_private_token(&token_path)?;
+            let hash = *blake3::hash(token.expose_secret().as_bytes()).as_bytes();
+            return Ok((Self { token_hash: hash }, Some(token)));
         }
 
         let generated = generate_bearer_token()?;

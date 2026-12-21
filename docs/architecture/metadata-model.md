@@ -1,5 +1,27 @@
 # Metadata Database Design (SQLite)
 
+## Phase 4 implementation
+
+Migration 0002 persists cluster_settings.storage_mode, storage_nodes, node_health and chunk_replicas. Placement rows reference generation and node IDs. Existing databases stay local.
+
+Migration 0003 enforces one placement row per generation. A trigger on file_chunks rejects a remote insert unless the active generation, plaintext length and confirmed physical receipt agree. Local databases bypass the remote receipt trigger. Neither migration rewrites legacy file contents.
+
+```mermaid
+erDiagram
+    STORAGE_NODES ||--|| NODE_HEALTH : has
+    STORAGE_NODES ||--o{ CHUNK_REPLICAS : owns
+    CHUNKS ||--o{ CHUNK_GENERATIONS : versions
+    CHUNK_GENERATIONS ||--o| CHUNK_REPLICAS : locates
+    UPLOADS ||--o{ UPLOAD_CHUNKS : stages
+    CHUNK_GENERATIONS ||--o{ UPLOAD_CHUNKS : references
+    FILES ||--o{ FILE_CHUNKS : orders
+    CHUNK_GENERATIONS ||--o{ FILE_CHUNKS : supplies
+```
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Entity Relationship Diagram
@@ -30,7 +52,7 @@ erDiagram
 - **PK:** `id` (`INTEGER CHECK (id = 1)` — singleton row)
 - **Columns:** `cluster_id TEXT NOT NULL`, `default_rf INTEGER NOT NULL`, `chunk_size_bytes INTEGER NOT NULL`, `health_grace_secs INTEGER NOT NULL`, `gc_retention_secs INTEGER NOT NULL`, `updated_at TEXT NOT NULL`.
 
-### `storage_nodes` *(Planned — Phase 4)*
+### `storage_nodes` *(original design, see migration 0002 for actual columns)*
 - **PK:** `node_id TEXT PRIMARY KEY`
 - **Unique:** `UNIQUE(name)`, `UNIQUE(endpoint_url)`
 - **Columns:** `name TEXT NOT NULL`, `endpoint_url TEXT NOT NULL`, `outbound_credential_ref TEXT NOT NULL` (coordinator-side outbound credential reference; node stores its own SHA-256 verifier), `failure_domain TEXT`, `configured_quota_bytes INTEGER NOT NULL`, `operational_intent TEXT NOT NULL`, `observed_health TEXT NOT NULL`, `protocol_version INTEGER NOT NULL`, `created_at TEXT NOT NULL`, `updated_at TEXT NOT NULL`.

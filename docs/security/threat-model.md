@@ -1,5 +1,13 @@
 # Security Architecture & Threat Model
 
+## Phase 4 implementation
+
+Treat the coordinator administrator, local filesystem and isolated network as trusted. HTTP has no confidentiality. Use a unique token per node, private credential files, SHA-256 verifiers and constant-time comparison. Do not expose the development services to a LAN.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Authentication & Transport Boundaries

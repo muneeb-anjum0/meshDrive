@@ -1,5 +1,13 @@
 # Formal System Invariants
 
+## Phase 4 implementation
+
+One active coordinator owns each state directory. Each generation has one intended owner. Only confirmed placements can be read. A health observation alone cannot prove payload integrity.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 | ID | Name | Description | Responsible Component | Enforcement Mechanism | Violation Scenario | Verification Test |

@@ -1,5 +1,24 @@
 # Download Pipeline
 
+## Phase 4 implementation
+
+Read the ordered manifest through the selected PayloadTransport. A failed chunk ends the stream. Discard partial files even if the initial HTTP status indicated success.
+
+```mermaid
+flowchart LR
+    Manifest --> Placement --> GET --> BLAKE3 --> Decode --> PlaintextCheck
+    PlaintextCheck --> Last{Last chunk?}
+    Last -->|No| Stream[Send verified chunk]
+    Stream --> Placement
+    Last -->|Yes| Whole{File size and digest valid?}
+    Whole -->|Yes| Finish[Release final frame]
+    Whole -->|No| Fail[Abort transfer]
+```
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Future design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Download Sequence

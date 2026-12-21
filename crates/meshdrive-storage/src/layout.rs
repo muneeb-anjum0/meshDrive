@@ -131,7 +131,7 @@ impl StorageLayout {
         self.shard_dir(gen_id).join(filename)
     }
 
-    /// Ensures the shard directory exists, syncing `data_dir` if newly created.
+    /// Ensures the shard directory exists, syncing `data_dir` even during concurrent creation.
     pub fn ensure_shard_dir(&self, gen_id: ChunkGenerationId) -> Result<PathBuf, StorageError> {
         let shard = self.shard_dir(gen_id);
         let existed = shard.exists();
@@ -140,8 +140,9 @@ impl StorageLayout {
                 context: "creating shard directory",
                 source,
             })?;
-            sync_dir(&self.data_dir)?;
         }
+        // Another writer may have created the shard without syncing its parent yet.
+        sync_dir(&self.data_dir)?;
         Ok(shard)
     }
 

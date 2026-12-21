@@ -1,0 +1,25 @@
+x-service: &service
+  build: ./node
+  user: "${OWNER}"
+  stop_grace_period: 20s
+  read_only: true
+services:
+  coordinator:
+    networks: [default, ingress]
+    <<: *service
+    build: ./coordinator
+    volumes: ["./c:/data:Z"]
+    ports: ["127.0.0.1:${PORT}:9000"]
+  node1:
+    <<: *service
+    volumes: ["./node1:/data:Z"]
+  node2:
+    <<: *service
+    volumes: ["./node2:/data:Z"]
+  node3:
+    <<: *service
+    volumes: ["./node3:/data:Z"]
+networks:
+  ingress: {}
+  default:
+    internal: true

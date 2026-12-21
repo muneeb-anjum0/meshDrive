@@ -1,5 +1,23 @@
 # Replication, Placement & Capacity Accounting
 
+## Phase 4 implementation
+
+Only one copy is supported. Rank fresh healthy active candidates by descending allocatable bytes and ascending UUID. Node quota remains authoritative.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Healthy: verified enrollment
+    Healthy --> Unreachable: failure below threshold
+    Healthy --> Offline: first failure at threshold one
+    Unreachable --> Offline: threshold
+    Unreachable --> Healthy: success
+    Offline --> Healthy: success
+```
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Future design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Replication Semantics

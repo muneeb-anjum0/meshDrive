@@ -210,7 +210,7 @@ async fn singleton_lock_remains_held_until_authoritative_operation_finishes() {
     let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
 
     // Simulate an outstanding authoritative operation (e.g. blocking storage or cloned service task).
-    let op_guard = rt.tracker().enter();
+    let op_guard = rt.tracker().try_enter().unwrap();
     let (tx, rx) = oneshot::channel();
     let (_addr, handle) = rt
         .serve_until(SocketAddr::from(([127, 0, 0, 1], 0)), rx)
@@ -444,7 +444,7 @@ async fn payload_transport_boundary_verifies_opaque_digests_and_detects_corrupti
     let store =
         LocalPayloadStore::open_development(dir.path().join("payloads"), ByteCount::new(4096))
             .unwrap();
-    let tracker = OperationTracker::new();
+    let tracker = OperationTracker::new_for_tests();
     let transport: Arc<dyn PayloadTransport> =
         Arc::new(LocalPayloadAdapter::new(store, 2, tracker));
 
@@ -487,4 +487,42 @@ fn tokio_stream_from_mpsc<T: Send + 'static>(
     stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|item| (item, rx))
     })
+}
+
+#[tokio::test]
+async fn corrupt_file_digest_cannot_yield_the_last_content_length_frame() {
+    let dir = TempDir::new().unwrap();
+    let rt = CoordinatorRuntime::start(test_config(&dir), true)
+        .await
+        .unwrap();
+    for size in [0, 1, 65] {
+        let body = stream::iter([Ok::<_, Infallible>(Bytes::from(vec![3; size]))]);
+        let (file, _) = rt
+            .services()
+            .ingest_upload(&format!("bad-{size}"), None, None, None, body)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE files SET file_plaintext_digest=? WHERE file_id=?")
+            .bind(meshdrive_core::hash_plaintext_chunk(b"wrong").to_string())
+            .bind(file.file_id.to_string())
+            .execute(rt.repo().pool())
+            .await
+            .unwrap();
+        let response = rt.services().stream_download(file.file_id).await;
+        if size == 0 {
+            assert!(matches!(
+                response,
+                Err(CoordinatorError::IntegrityFailure(_))
+            ));
+        } else {
+            let (_, mut stream) = response.unwrap();
+            if size > 64 {
+                assert_eq!(stream.next().await.unwrap().unwrap().len(), 64);
+            }
+            assert!(matches!(
+                stream.next().await,
+                Some(Err(CoordinatorError::IntegrityFailure(_)))
+            ));
+        }
+    }
 }

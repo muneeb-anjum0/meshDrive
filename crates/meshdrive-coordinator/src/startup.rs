@@ -16,21 +16,30 @@ use crate::api::{AppState, build_router};
 use crate::auth::AdminCredential;
 use crate::config::CoordinatorConfig;
 use crate::error::CoordinatorError;
-use crate::lock::{CoordinatorLock, OperationTracker};
+use crate::lock::{CoordinatorLock, LifecycleController};
 use crate::metadata::MetadataRepository;
 use crate::services::CoordinatorServices;
 use crate::storage::{LocalPayloadAdapter, PayloadTransport};
 
 /// Running coordinator instance holding the exclusive singleton lock and state.
 pub struct CoordinatorRuntime {
-    _lock: CoordinatorLock,
-    tracker: Arc<OperationTracker>,
+    tracker: Arc<LifecycleController>,
     repo: MetadataRepository,
     services: CoordinatorServices,
     router: Router,
     ready: Arc<AtomicBool>,
     development_mode: bool,
+    allow_docker_network_bind: bool,
+    storage_mode: crate::config::StorageMode,
+    health_poll_interval_secs: u64,
     shutdown_grace_secs: u64,
+}
+
+impl Drop for CoordinatorRuntime {
+    fn drop(&mut self) {
+        self.tracker.close_admission();
+        self.ready.store(false, Ordering::Release);
+    }
 }
 
 impl CoordinatorRuntime {
@@ -55,7 +64,7 @@ impl CoordinatorRuntime {
         })?;
 
         let lock = CoordinatorLock::acquire(&config.state_dir)?;
-        let tracker = OperationTracker::new();
+        let tracker = LifecycleController::new(lock);
         let repo = MetadataRepository::open(
             &config.state_dir,
             config.db_max_connections,
@@ -66,14 +75,28 @@ impl CoordinatorRuntime {
         let max_payload_bytes = chunk_size
             .as_byte_count()
             .checked_add(ByteCount::new(4096))?;
-        let store = LocalPayloadStore::open_development(&config.payload_dir, max_payload_bytes)?;
-        let adapter: Arc<dyn PayloadTransport> = Arc::new(LocalPayloadAdapter::new(
-            store,
-            config.max_blocking_tasks,
-            Arc::clone(&tracker),
-        ));
-
-        repo.ensure_cluster_settings(chunk_size).await?;
+        let adapter: Arc<dyn PayloadTransport> = match config.storage_mode {
+            crate::config::StorageMode::LocalDevelopment => {
+                let store =
+                    LocalPayloadStore::open_development(&config.payload_dir, max_payload_bytes)?;
+                Arc::new(LocalPayloadAdapter::new(
+                    store,
+                    config.max_blocking_tasks,
+                    Arc::clone(&tracker),
+                ))
+            }
+            crate::config::StorageMode::RemoteCluster => Arc::new(crate::cluster::RemoteAdapter {
+                repo: repo.clone(),
+                client: crate::cluster::RemoteNodeClient::new(
+                    Duration::from_secs(config.remote_request_timeout_secs),
+                    max_payload_bytes.as_u64(),
+                )?,
+                allow_docker: config.allow_docker_node_endpoints,
+                credentials: config.state_dir.join("credentials"),
+            }),
+        };
+        repo.ensure_cluster_settings_with_mode(chunk_size, config.storage_mode)
+            .await?;
         let (aborted, retired) = repo.reconcile_on_startup().await?;
         if aborted > 0 || retired > 0 {
             tracing::info!(
@@ -91,7 +114,7 @@ impl CoordinatorRuntime {
             Arc::clone(&tracker),
             chunk_size,
             &config,
-        );
+        )?;
         let ready = Arc::new(AtomicBool::new(true));
         let state = AppState {
             services: services.clone(),
@@ -101,13 +124,15 @@ impl CoordinatorRuntime {
         let router = build_router(state);
 
         Ok(Self {
-            _lock: lock,
             tracker,
             repo,
             services,
             router,
             ready,
             development_mode: config.development_mode,
+            allow_docker_network_bind: config.allow_docker_network_bind,
+            storage_mode: config.storage_mode,
+            health_poll_interval_secs: config.health_poll_interval_secs,
             shutdown_grace_secs: config.shutdown_grace_secs,
         })
     }
@@ -117,7 +142,8 @@ impl CoordinatorRuntime {
         self.router.clone()
     }
 
-    /// Returns a reference to the metadata repository.
+    /// Returns a reference to the metadata repository (test-only).
+    #[doc(hidden)]
     #[must_use]
     pub const fn repo(&self) -> &MetadataRepository {
         &self.repo
@@ -129,9 +155,9 @@ impl CoordinatorRuntime {
         &self.services
     }
 
-    /// Returns a reference to the authoritative operation tracker.
+    /// Returns a reference to the authoritative lifecycle controller.
     #[must_use]
-    pub const fn tracker(&self) -> &Arc<OperationTracker> {
+    pub const fn tracker(&self) -> &Arc<LifecycleController> {
         &self.tracker
     }
 
@@ -152,9 +178,9 @@ impl CoordinatorRuntime {
         ),
         CoordinatorError,
     > {
-        if self.development_mode && !addr.ip().is_loopback() {
+        if self.development_mode && !self.allow_docker_network_bind && !addr.ip().is_loopback() {
             return Err(CoordinatorError::InvalidInput(
-                "Phase 3 development mode must bind to a loopback address (e.g., 127.0.0.1 or [::1])"
+                "coordinator bind_addr must be loopback unless allow_docker_network_bind = true"
                     .to_owned(),
             ));
         }
@@ -168,23 +194,57 @@ impl CoordinatorRuntime {
             CoordinatorError::Internal("failed to inspect bound address".to_owned())
         })?;
 
-        let router = self.router;
-        let ready = self.ready;
-        let repo = self.repo;
-        let tracker = self.tracker;
-        let lock = self._lock;
+        let router = self.router.clone();
+        let ready = Arc::clone(&self.ready);
+        let repo = self.repo.clone();
+        let tracker = Arc::clone(&self.tracker);
+        let services = self.services.clone();
+        let storage_mode = self.storage_mode;
+        let poll_interval = Duration::from_secs(self.health_poll_interval_secs);
         let grace = Duration::from_secs(self.shutdown_grace_secs);
 
         let handle = tokio::spawn(async move {
+            // Retain the runtime Drop guard even if this task is aborted before its first poll.
+            let _runtime = self;
             let (grace_tx, grace_rx) = oneshot::channel::<()>();
             let shutdown_requested = Arc::new(AtomicBool::new(false));
             let shutdown_flag = Arc::clone(&shutdown_requested);
             let ready_for_signal = Arc::clone(&ready);
+            let tracker_for_signal = Arc::clone(&tracker);
+            let (poll_stop_tx, mut poll_stop_rx) = oneshot::channel::<()>();
+
+            let poll_handle = if storage_mode == crate::config::StorageMode::RemoteCluster {
+                let poll_services = services.clone();
+                Some(tokio::spawn(async move {
+                    let mut interval = tokio::time::interval(poll_interval);
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    loop {
+                        tokio::select! {
+                            _ = &mut poll_stop_rx => break,
+                            _ = interval.tick() => {
+                                let result = tokio::select! {
+                                    _ = &mut poll_stop_rx => break,
+                                    result = poll_services.poll_nodes_once() => result,
+                                };
+                                if let Err(e) = result {
+                                    if matches!(e, CoordinatorError::ServiceUnavailable(_)) {
+                                        break;
+                                    }
+                                    tracing::warn!(error = %e, "background node health poll failed");
+                                }
+                            }
+                        }
+                    }
+                }))
+            } else {
+                None
+            };
             let server = std::future::IntoFuture::into_future(
                 axum::serve(listener, router).with_graceful_shutdown(async move {
                     let _ = shutdown_rx.await;
                     shutdown_flag.store(true, Ordering::Release);
                     ready_for_signal.store(false, Ordering::Release);
+                    tracker_for_signal.close_admission();
                     let _ = grace_tx.send(());
                 }),
             );
@@ -194,6 +254,7 @@ impl CoordinatorRuntime {
             let outcome = tokio::select! {
                 res = &mut server => {
                     ready.store(false, Ordering::Release);
+                    tracker.close_admission();
                     if shutdown_requested.load(Ordering::Acquire) {
                         match res {
                             Ok(()) => Ok(()),
@@ -236,18 +297,21 @@ impl CoordinatorRuntime {
                 }
             };
 
+            let _ = poll_stop_tx.send(());
+            let poll_result = if let Some(ph) = poll_handle {
+                ph.await.map_err(|_| {
+                    CoordinatorError::Internal("health poller exited abnormally".into())
+                })
+            } else {
+                Ok(())
+            };
             // Never release singleton ownership or close SQLite while authoritative
             // async or blocking operations are still running.
-            if tracker.active_count() > 0 {
-                tracing::info!(
-                    active_operations = tracker.active_count(),
-                    "waiting for active authoritative operations before releasing coordinator lock"
-                );
-                tracker.wait_until_idle().await;
-            }
+            tracker.close_admission();
+            tracker.wait_until_idle().await;
             repo.close().await;
-            drop(lock);
-            outcome
+            tracker.shutdown_and_release().await;
+            outcome.and(poll_result)
         });
 
         Ok((local_addr, handle))

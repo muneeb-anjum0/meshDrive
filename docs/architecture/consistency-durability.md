@@ -1,5 +1,13 @@
 # Consistency, Durability & Availability Model
 
+## Phase 4 implementation
+
+Node publication and SQL commit are separate durability boundaries. A crash between them can leave an orphan. Startup marks outstanding writes uncertain and retires unfinished generation claims.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Consistency Boundaries

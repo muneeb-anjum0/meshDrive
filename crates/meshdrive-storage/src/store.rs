@@ -242,6 +242,11 @@ impl LocalPayloadStore {
         if meta.length != expected_len || meta.digest != expected_digest {
             return Err(StorageError::ConflictingPayload(gen_id));
         }
+        Self::sync_existing(dest_path, shard_dir)?;
+        Ok(PutOutcome::AlreadyPresent)
+    }
+
+    fn sync_existing(dest_path: &Path, shard_dir: &Path) -> Result<(), StorageError> {
         // Ensure durability even if a concurrent creator linked `dest_path` just before syncing.
         let f = File::open(dest_path).map_err(|source| StorageError::Io {
             context: "opening existing payload for sync",
@@ -252,7 +257,18 @@ impl LocalPayloadStore {
             source,
         })?;
         sync_dir(shard_dir)?;
-        Ok(PutOutcome::AlreadyPresent)
+        Ok(())
+    }
+
+    /// Verification used as a publication receipt must also establish durability.
+    pub fn verify_durable(
+        &self,
+        id: ChunkGenerationId,
+        len: ByteCount,
+        digest: PayloadDigest,
+    ) -> Result<(), StorageError> {
+        self.verify(id, len, digest)?;
+        Self::sync_existing(&self.layout.payload_path(id), &self.layout.shard_dir(id))
     }
 
     /// Reads and cryptographically verifies a persisted payload in one pass (no reopen race).

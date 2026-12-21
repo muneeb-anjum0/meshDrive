@@ -5,65 +5,170 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
 use crate::error::CoordinatorError;
 
-/// Tracks active authoritative coordinator operations (HTTP handlers, background
-/// cleanup, and `spawn_blocking` storage tasks) so singleton ownership is never
-/// released while state-mutating work can still run.
-#[derive(Debug, Default)]
-pub struct OperationTracker {
-    active: AtomicUsize,
+#[derive(Debug)]
+struct LifecycleInner {
+    admitting: bool,
+    active_ops: usize,
+    lock: Option<CoordinatorLock>,
+}
+
+/// Shared coordinator lifecycle controller owning the singleton lock, admission
+/// state, and active-operation count.
+///
+/// Admission checks and operation registration are serialized under a single
+/// mutex so new authoritative operations cannot start after shutdown begins,
+/// and `CoordinatorLock` cannot be released while any [`OperationGuard`] exists.
+#[derive(Debug)]
+pub struct LifecycleController {
+    inner: Mutex<LifecycleInner>,
     idle_notify: Notify,
 }
 
-impl OperationTracker {
-    /// Creates a new [`OperationTracker`] with zero active operations.
+/// Backwards-compatible alias for [`LifecycleController`].
+pub type OperationTracker = LifecycleController;
+
+impl LifecycleController {
+    /// Creates a new [`LifecycleController`] owning `lock` with admission open.
     #[must_use]
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+    pub fn new(lock: CoordinatorLock) -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(LifecycleInner {
+                admitting: true,
+                active_ops: 0,
+                lock: Some(lock),
+            }),
+            idle_notify: Notify::new(),
+        })
     }
 
-    /// Acquires an RAII guard representing one active authoritative operation.
+    /// Creates a lockless [`LifecycleController`] for isolated unit/transport tests.
     #[must_use]
-    pub fn enter(self: &Arc<Self>) -> OperationGuard {
-        self.active.fetch_add(1, Ordering::AcqRel);
+    pub fn new_for_tests() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(LifecycleInner {
+                admitting: true,
+                active_ops: 0,
+                lock: None,
+            }),
+            idle_notify: Notify::new(),
+        })
+    }
+
+    /// Atomically checks that admission is open and registers an active operation.
+    pub fn try_enter(self: &Arc<Self>) -> Result<OperationGuard, CoordinatorError> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !guard.admitting {
+            return Err(CoordinatorError::ServiceUnavailable(
+                "coordinator is shutting down".to_owned(),
+            ));
+        }
+        guard.active_ops += 1;
+        drop(guard);
+        Ok(OperationGuard {
+            tracker: Arc::clone(self),
+        })
+    }
+
+    /// Registers an active operation unconditionally (for cleanup of already-admitted work
+    /// or test harnesses).
+    #[must_use]
+    pub(crate) fn enter(self: &Arc<Self>) -> OperationGuard {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.active_ops += 1;
+        drop(guard);
         OperationGuard {
             tracker: Arc::clone(self),
         }
     }
 
+    /// Atomically closes admission to new authoritative operations.
+    pub fn close_admission(&self) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.admitting = false;
+        if guard.active_ops == 0 {
+            self.idle_notify.notify_waiters();
+        }
+    }
+
+    /// Returns whether new authoritative operations are currently admitted.
+    #[must_use]
+    pub fn is_admitting(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .admitting
+    }
+
     /// Returns the number of currently active authoritative operations.
     #[must_use]
     pub fn active_count(&self) -> usize {
-        self.active.load(Ordering::Acquire)
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .active_ops
     }
 
     /// Waits until all active authoritative operations have completed.
     pub async fn wait_until_idle(&self) {
         loop {
             let notified = self.idle_notify.notified();
-            if self.active.load(Ordering::Acquire) == 0 {
+            if self.active_count() == 0 {
                 return;
             }
             notified.await;
         }
     }
+
+    /// Closes admission, waits for all active operations to finish, and releases
+    /// the singleton lock.
+    pub async fn shutdown_and_release(&self) {
+        self.close_admission();
+        self.wait_until_idle().await;
+        let lock = {
+            let mut guard = self
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.lock.take()
+        };
+        drop(lock);
+    }
 }
 
-/// RAII guard that keeps [`OperationTracker`] non-idle until dropped.
+/// RAII guard that keeps [`LifecycleController`] non-idle and retains singleton
+/// ownership until dropped.
 #[derive(Debug)]
 pub struct OperationGuard {
-    tracker: Arc<OperationTracker>,
+    tracker: Arc<LifecycleController>,
 }
 
 impl Drop for OperationGuard {
     fn drop(&mut self) {
-        if self.tracker.active.fetch_sub(1, Ordering::AcqRel) == 1 {
+        let should_notify = {
+            let mut guard = self
+                .tracker
+                .inner
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.active_ops = guard.active_ops.saturating_sub(1);
+            guard.active_ops == 0
+        };
+        if should_notify {
             self.tracker.idle_notify.notify_waiters();
         }
     }

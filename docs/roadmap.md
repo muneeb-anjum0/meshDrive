@@ -1,6 +1,6 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
-> **Status:** Phase 3.1 Complete (Phases 0-3.1 Done; Phase 4 Next).
+[Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
 
 ## 1. Fourteen-Phase Roadmap
 
@@ -10,20 +10,23 @@
 | **1** | **Done** | Repo & Rust foundation | Rustup installed | Cargo workspace, lints, `rust-toolchain.toml`, logging, CI | `fmt`, `clippy`, `test` pass |
 | **2** | **Done** | Local chunk storage engine | Phase 1 | Streaming 4 MiB chunker, BLAKE3, atomic `hard_link` store, manifests | Exact reconstruction, tamper detected |
 | **3** | **Done** | Coordinator & durable metadata | Phase 2 | SQLite WAL + migrations, `flock`, auth, `/api/v1/`, restart recovery | Metadata survives restart; constraints hold |
-| **4** | Distributed storage nodes | Phase 3, Docker | `meshdrive-node` daemon, `/internal/v1/`, health poller, 3-node Compose | Remote write/read works; auth enforced |
-| **5** | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
-| **6** | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
-| **7** | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, generation-aware GC dry-run | Survives 1-node loss; repair restores RF |
-| **8** | Complete CLI | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
-| **9** | Complete Web UI | Phase 7, Node | React/TS/Tailwind SPA, OpenAPI typegen, all 7 views, Vitest/Playwright | CLI/UI parity verified; real metrics |
-| **10** | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
-| **11** | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
-| **12** | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |
-| **13** | Packaging & MVP release | Phase 12 | Release binaries, Docker images, user/ops/security guides, demo script | Clean-clone reproducible 3-node MVP |
+| **3.1** | **Done** | Coordinator hardening | Phase 3 | Lifecycle guards and transport abstraction | Cancellation and shutdown regression tests |
+| **4** | **Done** | Distributed storage nodes | Phase 3, Docker | `meshdrive-node` daemon, `/internal/v1/`, health poller, 3-node Compose | Remote write/read works; auth enforced |
+| **5** | Planned | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
+| **6** | Planned | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
+| **7** | Planned | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, generation-aware GC dry-run | Survives 1-node loss; repair restores RF |
+| **8** | Planned | Complete CLI | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
+| **9** | Planned | Complete Web UI | Phase 7, Node | React/TS/Tailwind SPA, OpenAPI typegen, all 7 views, Vitest/Playwright | CLI/UI parity verified; real metrics |
+| **10** | Planned | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
+| **11** | Planned | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
+| **12** | Planned | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |
+| **13** | Planned | Packaging & MVP release | Phase 12 | Release binaries, Docker images, user/ops/security guides, demo script | Clean-clone reproducible 3-node MVP |
 
 ---
 
-## 2. Explicit MVP Limitations
+## 2. Target MVP limitations
+
+Phase 4 has no master key, encryption or garbage collection commands. These constraints describe the eventual MVP.
 
 1. **Single Coordinator SPOF:** Coordinator downtime halts reads/writes; HA/Raft is post-MVP.
 2. **Data-Plane Bottleneck:** All upload/download bytes stream through the coordinator for encryption/decryption.

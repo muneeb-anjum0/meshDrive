@@ -1,5 +1,13 @@
 # Development Environment & Phase 1 Setup Plan
 
+## Phase 4 implementation
+
+The current Linux environment supports Docker 29.10.2 and Compose 5.8.1. Python 3.11+, GNU binutils and glibc are used for the Compose demo. The historical environment survey follows.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Verified during Phase 0 non-destructive inspection.
 
 ## 1. Observed Environment State

@@ -10,9 +10,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use meshdrive_core::{ByteCount, FileId, PlaintextDigest, UploadId};
+use meshdrive_core::{ByteCount, FileId, NodeId, PlaintextDigest, UploadId};
 use meshdrive_protocol::{
-    CURRENT_PROTOCOL_VERSION, HealthResponse, ReadinessResponse, RenameFileRequest,
+    CURRENT_PROTOCOL_VERSION, EnrollNodeRequest, HealthResponse, ReadinessResponse,
+    RenameFileRequest,
 };
 use serde::Deserialize;
 use uuid::Uuid;
@@ -48,6 +49,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/files/{id}/verify", post(verify_file))
         .route("/transfers", get(list_transfers))
         .route("/transfers/{id}", get(get_transfer))
+        .route("/nodes", get(list_nodes).post(enroll_node))
+        .route("/nodes/{id}", get(get_node))
+        .route("/cluster", get(cluster_summary))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_auth_and_ready,
@@ -133,12 +137,31 @@ struct ListTransfersQuery {
     offset: Option<u32>,
 }
 
-async fn upload_file(State(state): State<AppState>, headers: HeaderMap, req: Request) -> Response {
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UploadOptions {
+    replication_factor: Option<u8>,
+}
+
+async fn upload_file(
+    State(state): State<AppState>,
+    Query(options): Query<UploadOptions>,
+    headers: HeaderMap,
+    req: Request,
+) -> Response {
     let req_id = req
         .extensions()
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |r| r.0.clone());
 
+    if options.replication_factor.is_some_and(|n| n != 1)
+        || ["x-replication-factor", "x-meshdrive-replication-factor"]
+            .iter()
+            .any(|name| headers.get_all(*name).iter().any(|value| value != "1"))
+    {
+        return CoordinatorError::InvalidInput("only replication factor 1 is supported".into())
+            .into_response_with_id(&req_id);
+    }
     let raw_name = match headers.get("x-file-name").and_then(|v| v.to_str().ok()) {
         Some(n) => n.to_owned(),
         None => {
@@ -359,6 +382,60 @@ async fn get_transfer(
         Err(e) => return CoordinatorError::from(e).into_response_with_id(&req_id),
     };
     match state.services.get_upload(upload_id).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => err.into_response_with_id(&req_id),
+    }
+}
+
+async fn list_nodes(
+    State(state): State<AppState>,
+    Query(q): Query<ListTransfersQuery>,
+    req: Request,
+) -> Response {
+    let req_id = req_id_from(&req);
+    match state.services.list_nodes(q.limit, q.offset).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => err.into_response_with_id(&req_id),
+    }
+}
+
+async fn enroll_node(State(state): State<AppState>, req: Request) -> Response {
+    let req_id = req_id_from(&req);
+    let bytes = match axum::body::to_bytes(req.into_body(), 16 * 1024).await {
+        Ok(b) => b,
+        Err(_) => {
+            return CoordinatorError::InvalidInput("invalid or oversized JSON body".to_owned())
+                .into_response_with_id(&req_id);
+        }
+    };
+    let payload: EnrollNodeRequest = match serde_json::from_slice(&bytes) {
+        Ok(p) => p,
+        Err(_) => {
+            return CoordinatorError::InvalidInput("malformed node enrollment JSON".to_owned())
+                .into_response_with_id(&req_id);
+        }
+    };
+    match state.services.enroll_node(payload).await {
+        Ok(res) => (StatusCode::CREATED, Json(res)).into_response(),
+        Err(err) => err.into_response_with_id(&req_id),
+    }
+}
+
+async fn get_node(State(state): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
+    let req_id = req_id_from(&req);
+    let node_id = match id.parse::<NodeId>() {
+        Ok(n) => n,
+        Err(e) => return CoordinatorError::from(e).into_response_with_id(&req_id),
+    };
+    match state.services.get_node(node_id).await {
+        Ok(res) => Json(res).into_response(),
+        Err(err) => err.into_response_with_id(&req_id),
+    }
+}
+
+async fn cluster_summary(State(state): State<AppState>, req: Request) -> Response {
+    let req_id = req_id_from(&req);
+    match state.services.cluster_summary().await {
         Ok(res) => Json(res).into_response(),
         Err(err) => err.into_response_with_id(&req_id),
     }

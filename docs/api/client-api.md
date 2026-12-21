@@ -1,5 +1,14 @@
 # Client REST API Specification (`/api/v1/`)
 
+## Phase 4 implementation
+
+Admin bearer authentication protects GET /api/v1/cluster, GET and POST /api/v1/nodes and GET /api/v1/nodes/{id}. Enrollment requires expected_node_id, display_name, endpoint_url and outbound_credential_ref pointing to state_dir/credentials/<UUID>. failure_domain is optional.
+File uploads accept only replication_factor=1 in the query or 1 in X-Replication-Factor or X-MeshDrive-Replication-Factor. Omitting the option selects one copy.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Conventions & Contract Strategy

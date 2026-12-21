@@ -1,5 +1,13 @@
 # Failure Model & Matrix
 
+## Phase 4 implementation
+
+Lost acknowledgments trigger same-generation verification. Unresolved placements remain uncertain. An unavailable owner prevents complete retrieval at RF 1.
+
+See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+
+## Design reference
+
 > **Status:** Phase 0 Design Expectations (Untested until respective implementation phases).
 
 | ID | Failure Scenario | Expected Behavior | Data Safety | Recovery Mechanism | Test Phase |

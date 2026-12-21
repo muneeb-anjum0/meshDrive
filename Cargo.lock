@@ -1044,6 +1044,7 @@ dependencies = [
  "getrandom 0.4.4",
  "http-body-util",
  "meshdrive-core",
+ "meshdrive-node",
  "meshdrive-protocol",
  "meshdrive-storage",
  "reqwest",
@@ -1069,6 +1070,35 @@ dependencies = [
  "serde_json",
  "thiserror",
  "toml",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "meshdrive-node"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "chrono",
+ "futures-util",
+ "getrandom 0.4.4",
+ "http-body-util",
+ "meshdrive-core",
+ "meshdrive-protocol",
+ "meshdrive-storage",
+ "reqwest",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",

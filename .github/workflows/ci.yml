@@ -43,3 +43,17 @@ jobs:
 
       - name: Build workspace
         run: cargo build --workspace --locked
+
+      - name: Build optimized workspace
+        run: cargo build --workspace --release --locked
+
+      - name: Exercise local and coordinator demos
+        run: |
+          cargo run -p meshdrive-storage --example local_demo --locked
+          cargo run -p meshdrive-coordinator --example coordinator_demo --locked
+
+      - name: Exercise three independent nodes
+        run: python3 deploy/demo.py
+
+      - name: Build and smoke-test Compose cluster
+        run: python3 deploy/demo.py --docker
