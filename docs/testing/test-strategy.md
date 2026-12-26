@@ -1,10 +1,10 @@
 # Testing & Benchmarking Strategy
 
-## Phase 4 implementation
+## Phase 5 implementation
 
 Run cargo test --workspace --locked and both deploy/demo.py modes from the root README. The process checks verify physical placements, restart, duplicate upload, owner outage and recovery.
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 

@@ -8,7 +8,9 @@ from pathlib import Path
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--docker", action="store_true")
 parser.add_argument("--cluster", type=Path, help="provision Compose in a new directory and leave it running")
+parser.add_argument("--rf1", action="store_true", help="exercise historical single-copy mode")
 args = parser.parse_args()
+rf = 1 if args.rf1 else 2
 docker = args.docker or bool(args.cluster)
 if not __debug__:
     parser.error("smoke checks require assertions")
@@ -44,6 +46,7 @@ allow_docker_network_bind={str(docker).lower()}
             config += f'''payload_dir="{base}/unused"
 admin_token="{admin}"
 storage_mode="remote_cluster"
+default_replication_factor={rf}
 allow_docker_node_endpoints={str(docker).lower()}
 health_poll_interval_secs=1
 '''
@@ -129,7 +132,7 @@ def run():
     for n, identity in ids.items():
         endpoint = f"http://{n}:9000" if docker else f"http://127.0.0.1:{ports[n]}"
         state = Path("/data") if docker else root/"c"
-        wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n,
+        wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain="same-host",
              endpoint_url=endpoint, outbound_credential_ref=str(state/"state/credentials"/identity))))
     healthy = lambda: call("cluster")["eligible_nodes"] == 3
     wait(healthy)
@@ -142,10 +145,22 @@ def run():
         rows = db.execute("SELECT node_id,generation_id FROM chunk_replicas WHERE placement_state='CONFIRMED'").fetchall()
     db.close()
     print("placements", rows)
-    assert len(rows) == 3 and {owner for owner, _ in rows} == set(ids.values())
+    assert len(rows) == 3 * rf and {owner for owner, _ in rows} == set(ids.values())
+    copies = {}
     for owner, gen in rows:
         node = next(n for n in ids if ids[n] == owner)
-        assert list((root/node/"store").rglob(gen+".devchunk"))
+        physical, = (root/node/"store").rglob(gen+".devchunk")
+        copies.setdefault(gen, {})[owner] = physical.read_bytes()
+    assert len(copies) == 3
+    assert all(len(c) == rf and len(set(c.values())) == 1 for c in copies.values())
+    assert call("cluster")["effective_replication_factor"] == rf
+    call("files", source, "same.bin")
+    def check_copies():
+        assert sum(len(list((root/n/"store").rglob("*.devchunk"))) for n in ids) == len(rows)
+        with sqlite3.connect(f"file:{root}/c/state/metadata.db?mode=ro", uri=True) as db:
+            assert set(db.execute("SELECT node_id,generation_id FROM chunk_replicas")) == set(rows)
+        db.close()
+    check_copies()
     assert not (root/"c/unused").exists()
     assert call(path) == source
     print("verified SHA256", hashlib.sha256(source).hexdigest())
@@ -154,28 +169,48 @@ def run():
     wait(healthy)
     assert call(path) == source
     call("files", source, "duplicate.bin")
-    assert sum(len(list((root/n/"store").rglob("*.devchunk"))) for n in ids) == 3
+    check_copies()
     print("restart verified")
     stop([node])
     wait(lambda: call("cluster")["eligible_nodes"] == 2)
-    try:
-        call("files", source, "offline-duplicate.bin")
-    except urllib.error.HTTPError as error:
-        assert error.code in (422, 503), error.code
-        print("offline dedup rejected", error.code)
+    if rf == 2:
+        assert call(path) == source
+        verify = path.replace("/download", "/verify")
+        report = call(verify, {})["replicas"]
+        assert report["confirmed"] == 6 and report["below_requirement"] > 0
+        degraded = call("cluster")["replication"]
+        print("degraded", degraded)
+        assert degraded["insufficient_recent_verification"] > 0 and degraded["under_replicated"] == 0
+        try:
+            call("files?replication_factor=3", os.urandom(1024), "reject.bin")
+        except urllib.error.HTTPError as error:
+            assert error.code == 507, error.code
+            print("unique RF3 rejected", error.code)
+        else:
+            raise RuntimeError("accepted insufficient replication")
     else:
-        raise RuntimeError("reused an unavailable generation")
-    try:
-        result = call(path)
-    except (http.client.IncompleteRead, http.client.RemoteDisconnected, urllib.error.HTTPError) as error:
-        if isinstance(error, urllib.error.HTTPError):
-            assert error.code in (422, 503)
-        print("outage", type(error).__name__)
-    else:
-        raise RuntimeError(f"unexpected successful response of {len(result)} bytes")
+        try:
+            call("files", source, "offline-duplicate.bin")
+        except urllib.error.HTTPError as error:
+            assert error.code == 503, error.code
+            print("offline dedup rejected", error.code)
+        else:
+            raise RuntimeError("reused an unavailable generation")
+        try:
+            result = call(path)
+        except (http.client.IncompleteRead, http.client.RemoteDisconnected, urllib.error.HTTPError) as error:
+            if isinstance(error, urllib.error.HTTPError):
+                assert error.code in (422, 503)
+            print("outage", type(error).__name__)
+        else:
+            raise RuntimeError(f"unexpected successful response of {len(result)} bytes")
     start([node])
     wait(healthy)
     assert call(path) == source
+    if rf == 2:
+        assert call(verify, {})["replicas"]["verified"] == 6
+        assert call("cluster")["replication"]["insufficient_recent_verification"] == 0
+    check_copies()
     print("recovery verified")
 
 if args.cluster:

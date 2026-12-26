@@ -1,24 +1,28 @@
 # Metadata Database Design (SQLite)
 
-## Phase 4 implementation
+## Phase 5 implementation
 
 Migration 0002 persists cluster_settings.storage_mode, storage_nodes, node_health and chunk_replicas. Placement rows reference generation and node IDs. Existing databases stay local.
 
-Migration 0003 enforces one placement row per generation. A trigger on file_chunks rejects a remote insert unless the active generation, plaintext length and confirmed physical receipt agree. Local databases bypass the remote receipt trigger. Neither migration rewrites legacy file contents.
+Migration 0004 supersedes the single-owner index from 0003. It preserves the pair key and adds upload evidence, reservation attempts, capacity epochs and per-file RF. The old constrained column survives as a compatibility marker. A trigger on file_chunks rejects a remote insert unless the active generation, plaintext length and required number of distinct verified receipts agree. Local databases bypass the remote receipt trigger. No migration rewrites legacy file contents.
 
 ```mermaid
 erDiagram
     STORAGE_NODES ||--|| NODE_HEALTH : has
     STORAGE_NODES ||--o{ CHUNK_REPLICAS : owns
     CHUNKS ||--o{ CHUNK_GENERATIONS : versions
-    CHUNK_GENERATIONS ||--o| CHUNK_REPLICAS : locates
+    CHUNK_GENERATIONS ||--o{ CHUNK_REPLICAS : locates
+    CHUNK_REPLICAS ||--o{ CAPACITY_RESERVATIONS : charges
+    UPLOADS ||--o{ CAPACITY_RESERVATIONS : owns
+    UPLOADS ||--o{ UPLOAD_EVIDENCE : collects
+    CHUNK_REPLICAS ||--o{ UPLOAD_EVIDENCE : supports
     UPLOADS ||--o{ UPLOAD_CHUNKS : stages
     CHUNK_GENERATIONS ||--o{ UPLOAD_CHUNKS : references
     FILES ||--o{ FILE_CHUNKS : orders
     CHUNK_GENERATIONS ||--o{ FILE_CHUNKS : supplies
 ```
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 

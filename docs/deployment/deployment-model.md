@@ -1,12 +1,14 @@
 # Deployment Architecture
 
-## Phase 4 implementation
+## Phase 5 implementation
+
+The generated coordinator sets `default_replication_factor = 2`. The nodes share the `same-host` failure domain. Use `--rf1` only to exercise single-copy development.
 
 Run python3 deploy/demo.py --cluster "$HOME/meshdrive-lab" after building the workspace. The generator creates mode-restricted configs, verifier files, credentials and four independent bind mounts. Only the coordinator publishes a randomly chosen loopback port. The containers use the invoking UID and GID. The image build context contains the stripped host executable and its dynamic libraries. Rebuild on the target Linux architecture. The Cargo dependencies are locked, while glibc comes from the build host.
 
 From the generated directory, use `docker compose config -q`, `docker compose stop` and `docker compose start`. Use `docker compose down --rmi local` to remove containers, networks and project images while preserving bind mounts. Recreate with `docker compose up --build -d`. Even down -v leaves these bind mounts intact. To permanently destroy a disposable lab after down, confirm the path and contents first, then use `cd "$HOME" && rm -ri -- meshdrive-lab`. Never delete a live node directory. Three containers on one disk share the risk of disk loss.
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 

@@ -19,9 +19,7 @@ use meshdrive_protocol::{
 use meshdrive_storage::{decode_dev_payload, encode_dev_payload};
 use tokio::sync::{Notify, Semaphore};
 
-use crate::cluster::{
-    RemoteNodeClient, load_outbound_credential, select_eligible_node, validate_node_endpoint,
-};
+use crate::cluster::{RemoteNodeClient, validate_node_endpoint};
 use crate::config::{CoordinatorConfig, StorageMode};
 use crate::error::CoordinatorError;
 use crate::lock::LifecycleController;
@@ -120,6 +118,7 @@ pub struct CoordinatorServices {
     tracker: Arc<LifecycleController>,
     remote_client: RemoteNodeClient,
     storage_mode: StorageMode,
+    default_rf: u16,
     credentials: std::path::PathBuf,
     enrollment: Arc<Semaphore>,
     allow_docker_node_endpoints: bool,
@@ -166,6 +165,14 @@ impl CoordinatorServices {
             tracker,
             remote_client,
             storage_mode: config.storage_mode,
+            default_rf: config.default_replication_factor.map_or(
+                if config.storage_mode == StorageMode::RemoteCluster {
+                    2
+                } else {
+                    1
+                },
+                |v| v.get(),
+            ),
             allow_docker_node_endpoints: config.allow_docker_node_endpoints,
             health_failure_threshold: config.health_failure_threshold,
             health_stale_after_secs: config.health_stale_after_secs,
@@ -208,12 +215,49 @@ impl CoordinatorServices {
         idempotency_key: Option<&str>,
         expected_size: Option<ByteCount>,
         expected_digest: Option<PlaintextDigest>,
+        body_stream: S,
+    ) -> Result<(FileMetadata, bool), CoordinatorError>
+    where
+        S: Stream<Item = Result<Bytes, E>> + Unpin,
+        E: std::fmt::Display,
+    {
+        self.ingest_with_rf(
+            None,
+            raw_file_name,
+            idempotency_key,
+            expected_size,
+            expected_digest,
+            body_stream,
+        )
+        .await
+    }
+
+    /// Effective default for new uploads.
+    pub const fn default_rf(&self) -> u16 {
+        self.default_rf
+    }
+
+    /// Upload with an optional per-file replication requirement.
+    pub async fn ingest_with_rf<S, E>(
+        &self,
+        requested: Option<u16>,
+        raw_file_name: &str,
+        idempotency_key: Option<&str>,
+        expected_size: Option<ByteCount>,
+        expected_digest: Option<PlaintextDigest>,
         mut body_stream: S,
     ) -> Result<(FileMetadata, bool), CoordinatorError>
     where
         S: Stream<Item = Result<Bytes, E>> + Unpin,
         E: std::fmt::Display,
     {
+        let rf =
+            meshdrive_core::ReplicationFactor::new(requested.unwrap_or(self.default_rf))?.get();
+        if self.storage_mode == StorageMode::LocalDevelopment && rf != 1 {
+            return Err(CoordinatorError::InvalidInput(
+                "local storage requires RF1".into(),
+            ));
+        }
         let file_name = validate_filename(raw_file_name)?;
         if let Some(exp) = expected_size
             && exp > self.max_upload_bytes
@@ -238,8 +282,10 @@ impl CoordinatorServices {
 
         self.check_fault(CoordinatorFaultPoint::BeforeUploadCreate)?;
 
-        let fingerprint = idempotency_key
-            .map(|_| compute_request_fingerprint(&file_name, expected_size, expected_digest));
+        let fingerprint = idempotency_key.map(|_| {
+            let fp = compute_request_fingerprint(&file_name, expected_size, expected_digest);
+            if rf == 1 { fp } else { format!("{fp}:rf{rf}") }
+        });
 
         // SQLite can finish COMMIT after the awaiting task is cancelled. Arm
         // cleanup for our fresh ID before yielding to the database driver.
@@ -255,6 +301,7 @@ impl CoordinatorServices {
             .repo
             .begin_upload(
                 upload_id,
+                rf,
                 &file_name,
                 expected_size,
                 idempotency_key,
@@ -277,6 +324,7 @@ impl CoordinatorServices {
         let result = self
             .process_upload_stream(
                 upload_id,
+                rf,
                 &file_name,
                 expected_size,
                 expected_digest,
@@ -321,6 +369,7 @@ impl CoordinatorServices {
     async fn process_upload_stream<S, E>(
         &self,
         upload_id: UploadId,
+        rf: u16,
         file_name: &str,
         expected_size: Option<ByteCount>,
         expected_digest: Option<PlaintextDigest>,
@@ -389,8 +438,9 @@ impl CoordinatorServices {
                     let chunk_bytes = std::mem::replace(&mut buf, Vec::with_capacity(chunk_cap));
                     file_hasher.update(&chunk_bytes);
                     let len = ByteCount::new(chunk_bytes.len() as u64);
-                    let (chunk_id, gen_id, p_digest) =
-                        self.persist_or_dedup_chunk(upload_id, chunk_bytes).await?;
+                    let (chunk_id, gen_id, p_digest) = self
+                        .persist_or_dedup_chunk(upload_id, rf, chunk_bytes)
+                        .await?;
 
                     self.check_fault(CoordinatorFaultPoint::BeforeManifestStage)?;
                     manifest_builder.push_chunk(len, p_digest, chunk_id, gen_id)?;
@@ -422,7 +472,8 @@ impl CoordinatorServices {
         if !buf.is_empty() {
             file_hasher.update(&buf);
             let len = ByteCount::new(buf.len() as u64);
-            let (chunk_id, gen_id, p_digest) = self.persist_or_dedup_chunk(upload_id, buf).await?;
+            let (chunk_id, gen_id, p_digest) =
+                self.persist_or_dedup_chunk(upload_id, rf, buf).await?;
 
             self.check_fault(CoordinatorFaultPoint::BeforeManifestStage)?;
             manifest_builder.push_chunk(len, p_digest, chunk_id, gen_id)?;
@@ -476,6 +527,7 @@ impl CoordinatorServices {
     async fn persist_or_dedup_chunk(
         &self,
         upload_id: UploadId,
+        rf: u16,
         plaintext: Vec<u8>,
     ) -> Result<(ChunkId, ChunkGenerationId, PlaintextDigest), CoordinatorError> {
         let plaintext_digest = hash_plaintext_chunk(&plaintext);
@@ -505,9 +557,23 @@ impl CoordinatorServices {
                     payload_length,
                     ..
                 } => {
-                    self.storage
-                        .verify_payload(generation_id, payload_length, payload_digest)
-                        .await?;
+                    if self.storage_mode == StorageMode::RemoteCluster {
+                        let encoded = Bytes::from(encode_dev_payload(&plaintext));
+                        if encoded.len() as u64 != payload_length.as_u64()
+                            || hash_payload(&encoded) != payload_digest
+                        {
+                            return Err(CoordinatorError::IntegrityFailure(
+                                "canonical descriptor mismatch".into(),
+                            ));
+                        }
+                        self.storage
+                            .ensure_replicas(upload_id, rf, generation_id, encoded)
+                            .await?;
+                    } else {
+                        self.storage
+                            .verify_payload(generation_id, payload_length, payload_digest)
+                            .await?;
+                    }
                     return Ok((chunk_id, generation_id, plaintext_digest));
                 }
                 ChunkResolution::ClaimedBySelf {
@@ -527,52 +593,19 @@ impl CoordinatorServices {
                     let payload_len = ByteCount::new(encoded.len() as u64);
                     let payload_digest = hash_payload(&encoded);
 
-                    let destination = if self.storage_mode == StorageMode::RemoteCluster {
-                        let stale_cutoff = (chrono::Utc::now()
-                            - chrono::Duration::seconds(
-                                i64::try_from(self.health_stale_after_secs).unwrap_or(30),
-                            ))
-                        .to_rfc3339();
-                        let candidates = self.repo.list_eligible_nodes(&stale_cutoff).await?;
-                        let selected = select_eligible_node(&candidates, payload_len.as_u64())
-                            .ok_or_else(|| {
-                                CoordinatorError::ServiceUnavailable(
-                                    "no eligible healthy storage node with sufficient capacity"
-                                        .to_owned(),
-                                )
-                            })?;
-                        self.repo
-                            .create_intended_placement(
+                    if self.storage_mode == StorageMode::RemoteCluster {
+                        self.storage
+                            .ensure_replicas(upload_id, rf, generation_id, Bytes::from(encoded))
+                            .await?;
+                    } else {
+                        self.storage
+                            .put_immutable_payload(
                                 generation_id,
-                                selected.node_id,
                                 payload_len,
                                 payload_digest,
-                                self.health_stale_after_secs,
+                                Bytes::from(encoded),
                             )
                             .await?;
-                        Some(selected.node_id)
-                    } else {
-                        None
-                    };
-                    let result = self
-                        .storage
-                        .put_immutable_payload(
-                            generation_id,
-                            payload_len,
-                            payload_digest,
-                            Bytes::from(encoded),
-                        )
-                        .await;
-                    if let Some(node_id) = destination {
-                        if let Err(err) = result {
-                            self.repo
-                                .mark_placement_uncertain(generation_id, node_id)
-                                .await?;
-                            return Err(err);
-                        }
-                        self.repo.confirm_placement(generation_id, node_id).await?;
-                    } else {
-                        result?;
                     }
                     self.check_fault(CoordinatorFaultPoint::AfterPayloadPublish)?;
 
@@ -703,10 +736,17 @@ impl CoordinatorServices {
         file_id: FileId,
     ) -> Result<VerifyFileResponse, CoordinatorError> {
         let _op_guard = self.tracker.try_enter()?;
+        let mut checks = meshdrive_protocol::api::ReplicaChecks::default();
+        let _permit = self
+            .download_permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| CoordinatorError::ServiceUnavailable("verification busy".into()))?;
         let (file, chunks) = match self.repo.get_committed_file_chunks(file_id).await {
             Ok(res) => res,
             Err(CoordinatorError::IntegrityFailure(msg)) => {
                 return Ok(VerifyFileResponse {
+                    replicas: checks,
                     file_id,
                     status: VerificationStatus::Inconsistent,
                     verified_chunks: 0,
@@ -717,6 +757,7 @@ impl CoordinatorServices {
             Err(e) => return Err(e),
         };
 
+        checks.required = file.effective_replication_factor;
         let total_chunks = chunks.len() as u64;
         let mut verified_chunks: u64 = 0;
         let mut file_hasher = IncrementalPlaintextHasher::new();
@@ -724,15 +765,19 @@ impl CoordinatorServices {
         for chunk in chunks {
             let raw_res = self
                 .storage
-                .get_verified_payload(
+                .scrub(
                     chunk.generation_id,
                     chunk.payload_length,
                     chunk.payload_digest,
+                    &mut checks,
                 )
                 .await;
             let raw = match raw_res {
                 Ok(bytes) => bytes,
                 Err(CoordinatorError::IntegrityFailure(_)) => {
+                    if self.storage_mode == StorageMode::RemoteCluster {
+                        continue;
+                    }
                     let status = if self.storage_mode == StorageMode::LocalDevelopment {
                         match self.storage.inspect_payload(chunk.generation_id).await {
                             Err(CoordinatorError::IntegrityFailure(_)) => {
@@ -744,6 +789,7 @@ impl CoordinatorServices {
                         VerificationStatus::Corrupted
                     };
                     return Ok(VerifyFileResponse {
+                        replicas: checks,
                         file_id,
                         status,
                         verified_chunks,
@@ -758,6 +804,7 @@ impl CoordinatorServices {
                 Ok(pt) => pt,
                 Err(_) => {
                     return Ok(VerifyFileResponse {
+                        replicas: checks,
                         file_id,
                         status: VerificationStatus::Corrupted,
                         verified_chunks,
@@ -771,6 +818,7 @@ impl CoordinatorServices {
                 || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
             {
                 return Ok(VerifyFileResponse {
+                    replicas: checks,
                     file_id,
                     status: VerificationStatus::Corrupted,
                     verified_chunks,
@@ -783,8 +831,26 @@ impl CoordinatorServices {
             verified_chunks += 1;
         }
 
+        if verified_chunks != total_chunks {
+            let status = if checks.unknown + checks.unreachable > 0 {
+                VerificationStatus::Unavailable
+            } else if checks.corrupt > 0 {
+                VerificationStatus::Corrupted
+            } else {
+                VerificationStatus::Missing
+            };
+            return Ok(VerifyFileResponse {
+                replicas: checks,
+                file_id,
+                status,
+                verified_chunks,
+                total_chunks,
+                message: "all recorded replicas exhausted for one or more chunks".into(),
+            });
+        }
         if file_hasher.finalize() != file.file_plaintext_digest {
             return Ok(VerifyFileResponse {
+                replicas: checks,
                 file_id,
                 status: VerificationStatus::Corrupted,
                 verified_chunks,
@@ -794,6 +860,7 @@ impl CoordinatorServices {
         }
 
         Ok(VerifyFileResponse {
+            replicas: checks,
             file_id,
             status: VerificationStatus::Valid,
             verified_chunks,
@@ -914,6 +981,17 @@ impl CoordinatorServices {
         req: meshdrive_protocol::EnrollNodeRequest,
     ) -> Result<meshdrive_protocol::NodeSummary, CoordinatorError> {
         let _op_guard = self.tracker.try_enter()?;
+        if req.failure_domain.as_ref().is_some_and(|d| {
+            d.is_empty()
+                || d.len() > 64
+                || !d
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }) {
+            return Err(CoordinatorError::InvalidInput(
+                "invalid failure domain".into(),
+            ));
+        }
         let display_name = req.display_name.trim();
         if display_name.is_empty() || display_name.len() > 128 {
             return Err(CoordinatorError::InvalidInput(
@@ -935,7 +1013,7 @@ impl CoordinatorServices {
         self.repo
             .ensure_unregistered(req.expected_node_id, &endpoint)
             .await?;
-        let token = load_outbound_credential(&req.outbound_credential_ref)?;
+        let token = crate::cluster::read_credential(req.outbound_credential_ref.clone()).await?;
 
         let ident = self.remote_client.get_identity(&endpoint, &token).await?;
         if ident.node_id != req.expected_node_id {
@@ -997,7 +1075,11 @@ impl CoordinatorServices {
     ) -> Result<meshdrive_protocol::ClusterSummaryResponse, CoordinatorError> {
         let _op_guard = self.tracker.try_enter()?;
         self.repo
-            .cluster_summary(self.storage_mode, self.health_stale_after_secs)
+            .cluster_summary(
+                self.storage_mode,
+                self.health_stale_after_secs,
+                self.default_rf,
+            )
             .await
     }
 
@@ -1007,7 +1089,7 @@ impl CoordinatorServices {
         let nodes = self.repo.list_pollable_nodes().await?;
         use futures_util::TryStreamExt;
         futures_util::stream::iter(nodes)
-            .map(|(id, endpoint, credential, _)| async move {
+            .map(|(id, endpoint, credential, epoch)| async move {
                 if !self.tracker.is_admitting() {
                     return Ok(());
                 }
@@ -1019,7 +1101,7 @@ impl CoordinatorServices {
                             "invalid node credential reference".into(),
                         ));
                     }
-                    let token = load_outbound_credential(&credential)?;
+                    let token = crate::cluster::read_credential(credential).await?;
                     let identity = self.remote_client.get_identity(&endpoint, &token).await?;
                     if identity.node_id != id {
                         return Err(CoordinatorError::Conflict("identity mismatch".into()));
@@ -1038,7 +1120,7 @@ impl CoordinatorServices {
                 }
                 .await;
                 match observation {
-                    Ok(cap) => self.repo.record_health_success(id, &cap).await,
+                    Ok(cap) => self.repo.record_health_success(id, &cap, epoch).await,
                     Err(e) => {
                         self.repo
                             .record_health_failure(

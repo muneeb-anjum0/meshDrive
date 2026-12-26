@@ -73,6 +73,7 @@ fn coord_remote_config(dir: &TempDir) -> CoordinatorConfig {
         dir.path().join("coord-state"),
         dir.path().join("coord-local-unused"),
     );
+    cfg.default_replication_factor = Some(meshdrive_core::ReplicationFactor::new(1).unwrap());
     cfg.storage_mode = StorageMode::RemoteCluster;
     cfg.chunk_size_bytes = 128;
     cfg.max_upload_bytes = 1024 * 1024;
@@ -155,7 +156,7 @@ async fn three_node_cluster_upload_download_dedup_outage_and_restart() {
     };
     assert!(!upload(vec![1]).await.unwrap().status().is_success());
     assert!(!coord_cfg.payload_dir.exists());
-    for (query, header) in [("?replication_factor=2", "1"), ("", "2")] {
+    for (query, header) in [("?replication_factor=2", "1"), ("", "6")] {
         let rejected = client
             .post(format!("http://{c_addr}/api/v1/files{query}"))
             .bearer_auth("cluster-admin-token")
@@ -674,12 +675,12 @@ async fn unavailable_owner_and_invalid_receipt_cannot_commit() {
 
     n.shutdown_tx.take().unwrap().send(()).unwrap();
     n.handle.take().unwrap().await.unwrap().unwrap();
-    assert!(
-        rt.services()
-            .ingest_upload("unavailable", None, None, None, body())
-            .await
-            .is_err()
-    );
+    let error = rt
+        .services()
+        .ingest_upload("unavailable", None, None, None, body())
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_http_parts().0, 503);
     // Reuse the endpoint and even its credential with a different UUID.
     let mut replacement = n.cfg.clone();
     replacement.state_dir = dir.path().join("replacement-state");
@@ -819,4 +820,670 @@ async fn singleton_is_retained_until_sqlite_pool_finishes_closing() {
     drop(connection);
     driver.await.unwrap().unwrap();
     CoordinatorRuntime::start(cfg, true).await.unwrap();
+}
+
+async fn enroll(rt: &CoordinatorRuntime, n: &TestNode, name: &str) {
+    rt.services()
+        .enroll_node(EnrollNodeRequest {
+            expected_node_id: n.node_id,
+            display_name: name.into(),
+            endpoint_url: format!("http://{}", n.addr),
+            outbound_credential_ref: n.token_path.to_string_lossy().into_owned(),
+            failure_domain: Some("host".into()),
+        })
+        .await
+        .unwrap();
+}
+fn body5(
+    data: &[u8],
+) -> impl futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + use<> {
+    futures_util::stream::iter([Ok(bytes::Bytes::copy_from_slice(data))])
+}
+async fn read5(
+    rt: &CoordinatorRuntime,
+    id: meshdrive_core::FileId,
+) -> Result<Vec<u8>, CoordinatorError> {
+    use futures_util::StreamExt;
+    let (_, mut stream) = rt.services().stream_download(id).await?;
+    let mut out = vec![];
+    while let Some(frame) = stream.next().await {
+        out.extend_from_slice(&frame?);
+    }
+    Ok(out)
+}
+
+#[tokio::test]
+async fn phase_four_real_payload_migration_and_concurrent_extension() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    let n = spawn_node(&dir, "original", "legacy-secret").await;
+    let pool = sqlx::SqlitePool::connect_with(
+        sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(cfg.state_dir.join("metadata.db"))
+            .create_if_missing(true),
+    )
+    .await
+    .unwrap();
+    let mut old = sqlx::migrate!("./migrations");
+    old.migrations.to_mut().truncate(3);
+    old.run(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO cluster_settings VALUES(1,'legacy',?,'development_plaintext_v1','t','t','remote_cluster')",
+    )
+    .bind(i64::try_from(cfg.chunk_size_bytes).unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    use meshdrive_core::{
+        ByteCount, ChunkGenerationId, ChunkId, FileId, hash_payload, hash_plaintext_chunk,
+    };
+    use meshdrive_storage::{LocalPayloadStore, encode_dev_payload};
+    let file = FileId::new();
+    let chunk = ChunkId::new().to_string();
+    let generation = ChunkGenerationId::new();
+    let data = b"old";
+    let encoded = encode_dev_payload(data);
+    let physical = hash_payload(&encoded);
+    let digest = hash_plaintext_chunk(data).to_string();
+    let size = ByteCount::new(encoded.len() as u64);
+    let store =
+        LocalPayloadStore::open_development(&n.cfg.storage_root, ByteCount::new(4096)).unwrap();
+    store
+        .put_immutable(generation, size, physical, std::io::Cursor::new(encoded))
+        .unwrap();
+    sqlx::query("INSERT INTO files VALUES(?, 'legacy.bin',3,?,?,1,'COMMITTED','2026-01-01T00:00:00Z','2026-01-01T00:00:00Z',NULL)")
+        .bind(file.to_string()).bind(&digest).bind(i64::try_from(cfg.chunk_size_bytes).unwrap()).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO chunks(chunk_id,plaintext_digest,plaintext_length,active_generation_id,state,created_at,updated_at) VALUES(?,?,3,?,'ACTIVE','t','t')")
+        .bind(&chunk).bind(&digest).bind(generation.to_string()).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO chunk_generations VALUES(?,?,'development_plaintext_v1',?,?,'ACTIVE','t')",
+    )
+    .bind(generation.to_string())
+    .bind(&chunk)
+    .bind(physical.to_string())
+    .bind(size.to_sqlite_i64().unwrap())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO storage_nodes VALUES(?,'original',?,?,'ACTIVE',1,10485760,'host','t','t')",
+    )
+    .bind(n.node_id.to_string())
+    .bind(format!("http://{}", n.addr))
+    .bind(n.token_path.to_string_lossy().into_owned())
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO node_health VALUES(?,'HEALTHY',?,NULL,0,?,100000,NULL)")
+        .bind(n.node_id.to_string())
+        .bind(chrono::Utc::now().to_rfc3339())
+        .bind(size.to_sqlite_i64().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO chunk_replicas VALUES(?,?,'CONFIRMED',?,?,'t','t','t')")
+        .bind(generation.to_string())
+        .bind(n.node_id.to_string())
+        .bind(size.to_sqlite_i64().unwrap())
+        .bind(physical.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO file_chunks VALUES(?,0,?,?,0,3)")
+        .bind(file.to_string())
+        .bind(&chunk)
+        .bind(generation.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    sqlx::query("UPDATE chunk_replicas SET expected_payload_length=1")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(sqlx::migrate!("./migrations").run(&pool).await.is_err());
+    sqlx::query("UPDATE chunk_replicas SET expected_payload_length=?")
+        .bind(size.to_sqlite_i64().unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    // A Phase 4 crash can leave an unreferenced generation in flight.
+    let orphan = ChunkGenerationId::new();
+    sqlx::query("INSERT INTO chunk_generations VALUES(?,?,'development_plaintext_v1',NULL,NULL,'CREATING','t')").bind(orphan.to_string()).bind(&chunk).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO chunk_replicas VALUES(?,?,'WRITING',?,?,NULL,'t','t')")
+        .bind(orphan.to_string())
+        .bind(n.node_id.to_string())
+        .bind(size.to_sqlite_i64().unwrap())
+        .bind(physical.to_string())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
+    let pending:(String,i64)=sqlx::query_as("SELECT placement_state,allocatable_bytes FROM chunk_replicas JOIN node_health USING(node_id) WHERE generation_id=?").bind(orphan.to_string()).fetch_one(rt.repo().pool()).await.unwrap();
+    assert_eq!(pending, ("UNCERTAIN".into(), 0));
+    let svc = rt.services();
+    assert_eq!(svc.default_rf(), 2);
+    assert_eq!(svc.cluster_summary().await.unwrap().replication.unknown, 1);
+    assert_eq!(read5(&rt, file).await.unwrap(), data);
+    assert_eq!(svc.verify_file(file).await.unwrap().replicas.required, 1);
+    assert!(
+        svc.ingest_upload("short", None, None, None, body5(data))
+            .await
+            .is_err()
+    );
+    let b = spawn_node(&dir, "second", "second-secret").await;
+    let d = spawn_node(&dir, "third", "third-secret").await;
+    enroll(&rt, &b, "second").await;
+    enroll(&rt, &d, "third").await;
+    let (x, y, z) = tokio::join!(
+        svc.ingest_upload("two", None, None, None, body5(data)),
+        svc.ingest_with_rf(Some(3), "three", None, None, None, body5(data)),
+        svc.ingest_upload("two-again", None, None, None, body5(data))
+    );
+    let two = x.unwrap().0;
+    assert_eq!(two.effective_replication_factor, 2);
+    assert_eq!(z.unwrap().0.effective_replication_factor, 2);
+    let three = y.unwrap().0;
+    assert_eq!(three.effective_replication_factor, 3);
+    assert_eq!(
+        svc.ingest_with_rf(Some(1), "one", None, None, None, body5(data))
+            .await
+            .unwrap()
+            .0
+            .effective_replication_factor,
+        1
+    );
+    let pool = rt.repo().pool();
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT generation_id,node_id FROM durable_replicas")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 3);
+    assert!(rows.contains(&(generation.to_string(), n.node_id.to_string())));
+    for node in [&n, &b, &d] {
+        let layout = meshdrive_storage::StorageLayout::open(
+            &node.cfg.storage_root,
+            meshdrive_storage::StorageNamespace::Development,
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read(layout.payload_path(generation)).unwrap(),
+            encode_dev_payload(data)
+        );
+    }
+    assert_eq!(
+        svc.cluster_summary()
+            .await
+            .unwrap()
+            .replication
+            .reduced_domain_diversity,
+        1
+    );
+    sqlx::query("UPDATE chunk_replicas SET placement_state='UNCERTAIN' WHERE node_id=?")
+        .bind(d.node_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        svc.cluster_summary()
+            .await
+            .unwrap()
+            .replication
+            .under_replicated,
+        1
+    );
+    assert_eq!(read5(&rt, three.file_id).await.unwrap(), data);
+    assert_eq!(read5(&rt, file).await.unwrap(), data);
+    drop(rt);
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    assert_eq!(read5(&rt, two.file_id).await.unwrap(), data);
+    assert_eq!(
+        rt.services()
+            .verify_file(file)
+            .await
+            .unwrap()
+            .replicas
+            .required,
+        1
+    );
+}
+
+#[tokio::test]
+async fn replicated_multichunk_fallback_and_exhaustion() {
+    use meshdrive_storage::{StorageLayout, StorageNamespace};
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    let a = spawn_node(&dir, "a", "a-secret").await;
+    let b = spawn_node(&dir, "b", "b-secret").await;
+    enroll(&rt, &a, "a").await;
+    enroll(&rt, &b, "b").await;
+    let svc = rt.services();
+    let empty = svc
+        .ingest_upload("empty", None, None, None, body5(&[]))
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(empty.effective_replication_factor, 2);
+    assert!(read5(&rt, empty.file_id).await.unwrap().is_empty());
+    let input: Vec<u8> = (0..=255).collect();
+    let (first, second) = tokio::join!(
+        svc.ingest_upload("one", Some("retry"), None, None, body5(&input)),
+        svc.ingest_upload("two", None, None, None, body5(&input))
+    );
+    let id = first.unwrap().0.file_id;
+    assert_eq!(read5(&rt, second.unwrap().0.file_id).await.unwrap(), input);
+    let (retry, created) = svc
+        .ingest_upload("one", Some("retry"), None, None, body5(&input))
+        .await
+        .unwrap();
+    assert!(!created);
+    assert_eq!(retry.file_id, id);
+    assert!(
+        svc.ingest_with_rf(Some(1), "one", Some("retry"), None, None, body5(&input))
+            .await
+            .is_err()
+    );
+    let pool = rt.repo().pool();
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT generation_id,node_id FROM durable_replicas ORDER BY generation_id,node_id",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 4);
+    let paths: Vec<_> = rows
+        .iter()
+        .map(|(g, n)| {
+            let node = if n == &a.node_id.to_string() { &a } else { &b };
+            StorageLayout::open(&node.cfg.storage_root, StorageNamespace::Development)
+                .unwrap()
+                .payload_path(g.parse().unwrap())
+        })
+        .collect();
+    let saved = paths[0].with_extension("offline");
+    fs::rename(&paths[0], &saved).unwrap();
+    fs::write(&paths[3], b"corrupt").unwrap();
+    assert_eq!(read5(&rt, id).await.unwrap(), input);
+    let report = svc.verify_file(id).await.unwrap();
+    assert_eq!(report.verified_chunks, 2);
+    assert_eq!(report.replicas.missing, 1);
+    assert_eq!(report.replicas.corrupt, 1);
+    assert_eq!(report.replicas.below_requirement, 2);
+    fs::rename(saved, &paths[0]).unwrap();
+    for path in &paths {
+        fs::write(path, b"corrupt").unwrap();
+    }
+    assert!(read5(&rt, id).await.is_err());
+    assert_eq!(svc.verify_file(id).await.unwrap().replicas.corrupt, 4);
+}
+
+// Substitute a controlled HTTP endpoint for one enrolled owner only. Keep the
+// surviving owner real so a successful reconstruction must use its payload.
+#[tokio::test]
+async fn fallback_rejects_invalid_responses_and_times_out() {
+    use axum::{Router, response::IntoResponse, routing::get};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    cfg.remote_request_timeout_secs = 1;
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    let a = spawn_node(&dir, "a", "secret-a").await;
+    let b = spawn_node(&dir, "b", "secret-b").await;
+    enroll(&rt, &a, "a").await;
+    enroll(&rt, &b, "b").await;
+    let input = b"original";
+    let id = rt
+        .services()
+        .ingest_upload("file", None, None, None, body5(input))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    let pool = rt.repo().pool();
+    let owner = a.node_id.min(b.node_id).to_string();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    sqlx::query("UPDATE storage_nodes SET endpoint_url=? WHERE node_id=?")
+        .bind(&url)
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mode = Arc::new(AtomicUsize::new(0));
+    let fault = mode.clone();
+    let pinned = owner.clone();
+    let router = Router::new().route(
+        "/internal/v1/chunks/{id}",
+        get(move || {
+            let n = fault.load(Ordering::SeqCst);
+            let h = pinned.clone();
+            async move {
+                if n == 0 {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                }
+                let digest =
+                    meshdrive_core::hash_payload(&meshdrive_storage::encode_dev_payload(input))
+                        .to_string();
+                let mut response = (
+                    [
+                        (
+                            "x-meshdrive-node-id",
+                            if n == 1 { "wrong".to_owned() } else { h },
+                        ),
+                        (
+                            "x-meshdrive-payload-digest",
+                            if n == 2 { "invalid".into() } else { digest },
+                        ),
+                    ],
+                    "partial",
+                )
+                    .into_response();
+                if n == 4 {
+                    *response.status_mut() = axum::http::StatusCode::UNAUTHORIZED;
+                }
+                response
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    for (n, expected) in [
+        "TIMEOUT",
+        "IDENTITY",
+        "INVALID",
+        "INVALID",
+        "AUTH",
+        "UNREACHABLE",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if n == 5 {
+            server.abort();
+            tokio::task::yield_now().await;
+        }
+        mode.store(n, Ordering::SeqCst);
+        sqlx::query("UPDATE chunk_replicas SET observation='VALID'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(read5(&rt, id).await.unwrap(), input);
+        let seen: String =
+            sqlx::query_scalar("SELECT observation FROM chunk_replicas WHERE node_id=?")
+                .bind(&owner)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(seen, expected);
+    }
+    sqlx::query("UPDATE storage_nodes SET operational_intent='DRAINING'")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(read5(&rt, id).await.unwrap(), input);
+    sqlx::query("UPDATE storage_nodes SET endpoint_url='http://127.0.0.1:1' WHERE node_id!=?")
+        .bind(&owner)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(read5(&rt, id).await.is_err());
+    let report = rt.services().verify_file(id).await.unwrap();
+    assert_eq!(report.replicas.unreachable, 2);
+    assert_eq!(
+        report.status,
+        meshdrive_protocol::VerificationStatus::Unavailable
+    );
+}
+
+#[tokio::test]
+async fn partial_publication_requires_replacement_or_fails_without_manifest() {
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
+    let a = spawn_node(&dir, "a", "a-secret").await;
+    let b = spawn_node(&dir, "b", "b-secret").await;
+    enroll(&rt, &a, "a").await;
+    enroll(&rt, &b, "b").await;
+    let pool = rt.repo().pool();
+    // Refused connection. The replacement must be a different registered node.
+    sqlx::query("UPDATE storage_nodes SET endpoint_url='http://127.0.0.1:1' WHERE node_id=?")
+        .bind(a.node_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let svc = rt.services();
+    assert!(
+        svc.ingest_upload("fail", None, None, None, body5(b"first"))
+            .await
+            .is_err()
+    );
+    let counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM files),sum(placement_state='CONFIRMED'),sum(placement_state='UNCERTAIN') FROM chunk_replicas").fetch_one(pool).await.unwrap();
+    assert_eq!(counts, (0, 1, 1));
+    let c = spawn_node(&dir, "c", "c-secret").await;
+    enroll(&rt, &c, "c").await;
+    sqlx::query("UPDATE node_health SET allocatable_bytes=400 WHERE node_id!=?")
+        .bind(a.node_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let id = svc
+        .ingest_upload("succeed", None, None, None, body5(b"second"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    assert_eq!(read5(&rt, id).await.unwrap(), b"second");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM capacity_reservations WHERE state='UNCERTAIN'"
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    drop(rt);
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    assert_eq!(read5(&rt, id).await.unwrap(), b"second");
+    assert!(
+        rt.services()
+            .cluster_summary()
+            .await
+            .unwrap()
+            .replication
+            .uncertain_bytes
+            > 0
+    );
+}
+
+#[tokio::test]
+async fn cancel_after_both_receipts_before_manifest_commit() {
+    use futures_util::StreamExt;
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    let a = spawn_node(&dir, "a", "a-secret").await;
+    let b = spawn_node(&dir, "b", "b-secret").await;
+    enroll(&rt, &a, "a").await;
+    enroll(&rt, &b, "b").await;
+    let svc = rt.services().clone();
+    let (done, rx) = oneshot::channel();
+    let upload = tokio::spawn(async move {
+        let stream = body5(&[1; 128]).chain(futures_util::stream::once(async move {
+            let _ = done.send(());
+            std::future::pending().await
+        }));
+        svc.ingest_upload("cancel", None, None, None, Box::pin(stream))
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), rx)
+        .await
+        .unwrap()
+        .unwrap();
+    upload.abort();
+    assert!(upload.await.is_err());
+    let pool = rt.repo().pool();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM uploads WHERE state='ABORTED'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(sqlx::query_as::<_,(i64,i64,i64)>("SELECT (SELECT count(*) FROM files),(SELECT count(*) FROM durable_replicas),(SELECT count(*) FROM upload_evidence)").fetch_one(pool).await.unwrap(),(0,2,0));
+    let id = rt
+        .services()
+        .ingest_upload("retry", None, None, None, body5(&[1; 128]))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    assert_eq!(read5(&rt, id).await.unwrap(), [1; 128]);
+}
+
+#[tokio::test]
+async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{HeaderMap, Method, Uri},
+        response::IntoResponse,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let dir = TempDir::new().unwrap();
+    let mut cfg = coord_remote_config(&dir);
+    cfg.default_replication_factor = None;
+    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    let a = spawn_node(&dir, "a", "a-secret").await;
+    let b = spawn_node(&dir, "b", "b-secret").await;
+    enroll(&rt, &a, "a").await;
+    enroll(&rt, &b, "b").await;
+    let pool = rt.repo().pool();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    sqlx::query("UPDATE storage_nodes SET endpoint_url=? WHERE node_id=?")
+        .bind(format!("http://{}", listener.local_addr().unwrap()))
+        .bind(a.node_id.to_string())
+        .execute(pool)
+        .await
+        .unwrap();
+    let mode = Arc::new(AtomicUsize::new(0));
+    let fault = mode.clone();
+    let published = Arc::new(tokio::sync::Notify::new());
+    let signal = published.clone();
+    let upstream = a.addr;
+    let router = Router::new().fallback(
+        move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
+            let signal = signal.clone();
+            let n = fault.load(Ordering::SeqCst);
+            async move {
+                let response = reqwest::Client::builder()
+                    .no_proxy()
+                    .build()
+                    .unwrap()
+                    .request(method.clone(), format!("http://{upstream}{uri}"))
+                    .headers(headers)
+                    .body(body)
+                    .send()
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let mut h = response.headers().clone();
+                h.remove("content-length");
+                let mut data = response.bytes().await.unwrap();
+                if method == Method::PUT {
+                    assert_eq!(status, 201);
+                    match n {
+                        0 => data = Bytes::from_static(b"{"),
+                        1 => {
+                            let mut receipt: meshdrive_protocol::PayloadWriteResponse =
+                                serde_json::from_slice(&data).unwrap();
+                            receipt.generation_id = meshdrive_core::ChunkGenerationId::new();
+                            data = serde_json::to_vec(&receipt).unwrap().into();
+                        }
+                        _ => {
+                            signal.notify_one();
+                            std::future::pending::<()>().await;
+                        }
+                    }
+                }
+                (status, h, data).into_response()
+            }
+        },
+    );
+    let proxy = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let svc = rt.services();
+    let id = svc
+        .ingest_upload("lost", None, None, None, body5(b"first"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    assert_eq!(svc.verify_file(id).await.unwrap().replicas.verified, 2);
+    mode.store(1, Ordering::SeqCst);
+    assert!(
+        svc.ingest_upload("bad", None, None, None, body5(b"second"))
+            .await
+            .is_err()
+    );
+    mode.store(2, Ordering::SeqCst);
+    let service = svc.clone();
+    let upload = tokio::spawn(async move {
+        service
+            .ingest_upload("cancel", None, None, None, body5(b"third"))
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), published.notified())
+        .await
+        .unwrap();
+    upload.abort();
+    assert!(upload.await.is_err());
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM uploads WHERE state='ABORTED'")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+            == 0
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM capacity_reservations WHERE state='UNCERTAIN' AND node_id=?"
+        )
+        .bind(a.node_id.to_string())
+        .fetch_one(pool)
+        .await
+        .unwrap(),
+        2
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM files")
+            .fetch_one(pool)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(read5(&rt, id).await.unwrap(), b"first");
+    proxy.abort();
 }

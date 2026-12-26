@@ -1,29 +1,30 @@
 # Upload Pipeline & Concurrent Deduplication
 
-## Phase 4 implementation
+## Phase 5 implementation
 
-New generations require WRITING before PUT and CONFIRMED before activation. Deduplicated generations require remote verification. A failed node request cannot select a local fallback.
+New generations require WRITING before PUT and CONFIRMED before activation. Deduplicated generations require remote verification. Extension requires at least one verified source and a matching incoming envelope. A failed node request cannot select a local fallback.
 
 ```mermaid
 sequenceDiagram
-    Client->>Coordinator: POST file stream
-    loop Each plaintext chunk
-        Coordinator->>SQLite: Resolve digest and generation
-        alt Existing active generation
-            Coordinator->>Node: Verify confirmed object
-            Node-->>Coordinator: Generation, length and digest evidence
-        else New generation
-            Coordinator->>SQLite: Claim and record WRITING
-            Coordinator->>Node: PUT encoded object with expected owner
-            Node-->>Coordinator: Durable receipt or reconciled verification
-            Coordinator->>SQLite: Confirm and activate
+    Client->>Coordinator: Stream file with optional RF
+    loop Each chunk
+        Coordinator->>SQLite: Resolve digest or claim generation
+        opt Active generation
+            Coordinator->>Nodes: GET recorded copies until sufficient
+            Coordinator->>SQLite: Record independent checks
+        end
+        opt Additional copies needed
+            Coordinator->>SQLite: Reserve distinct destinations atomically
+            Coordinator->>Nodes: Parallel PUT of identical envelope
+            Nodes-->>Coordinator: Receipt or verification after ambiguity
+            Coordinator->>SQLite: Fence outcomes and activate new generation
         end
     end
-    Coordinator->>SQLite: Check receipts and commit manifest
-    Coordinator-->>Client: File ID on success
+    Coordinator->>SQLite: Recheck evidence and commit manifest together
+    Coordinator-->>Client: File ID after commit
 ```
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Future design reference
 

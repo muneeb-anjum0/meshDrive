@@ -1,5 +1,7 @@
 # ADR 0014 · Single-copy remote storage
 
+Phase 4 record. [ADR 0015](0015-replication.md) supersedes single-copy placement and capacity accounting. The transport and trust boundary remain in effect.
+
 ## Decision
 
 A cluster chooses local development or remote storage at creation. Migration 0002 adds a local default for older databases. Changing the configured mode on an existing database fails startup. Export files through the local API and upload them to a fresh remote cluster for an explicit transition. Keep the original until every file verifies.

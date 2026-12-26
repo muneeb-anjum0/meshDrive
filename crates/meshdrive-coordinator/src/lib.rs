@@ -18,3 +18,5 @@ pub mod storage;
 pub use config::CoordinatorConfig;
 pub use error::CoordinatorError;
 pub use startup::CoordinatorRuntime;
+
+pub mod replication;

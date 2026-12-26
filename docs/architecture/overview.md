@@ -1,6 +1,6 @@
 # System Architecture Overview
 
-## Phase 4 implementation
+## Phase 5 implementation
 
 The coordinator proxies all bytes. Each node owns its locked storage root and a separate state directory. SQLite remains private to the coordinator.
 
@@ -8,12 +8,12 @@ The coordinator proxies all bytes. Each node owns its locked storage root and a 
 flowchart LR
     Client -->|Bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
-    Coordinator -->|HTTP| A[Node A]
-    Coordinator -->|HTTP| B[Node B]
-    Coordinator -->|HTTP| C[Node C]
+    Coordinator -->|Generation X| A[Node A]
+    Coordinator -->|Generation X| B[Node B]
+    Coordinator -->|Other chunks| C[Node C]
 ```
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Future design reference
 

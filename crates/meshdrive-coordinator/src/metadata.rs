@@ -72,7 +72,7 @@ pub enum IdempotencyLookup {
 #[derive(Debug, Clone)]
 pub struct MetadataRepository {
     pool: SqlitePool,
-    write_gate: Arc<Mutex<()>>,
+    pub(crate) write_gate: Arc<Mutex<()>>,
 }
 
 /// Minimal chunk descriptor used during download and verification.
@@ -268,6 +268,7 @@ impl MetadataRepository {
     pub async fn begin_upload(
         &self,
         upload_id: UploadId,
+        rf: u16,
         target_file_name: &str,
         expected_size: Option<ByteCount>,
         idempotency_key: Option<&str>,
@@ -352,11 +353,12 @@ impl MetadataRepository {
 
         sqlx::query(
             "INSERT INTO uploads (
-                upload_id, idempotency_key, request_fingerprint, target_file_name,
+                upload_id, requested_rf,idempotency_key, request_fingerprint, target_file_name,
                 expected_size_bytes, bytes_received, state, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, 0, 'RECEIVING', ?, ?)",
+             ) VALUES (?, ?, ?, ?, ?, ?, 0, 'RECEIVING', ?, ?)",
         )
         .bind(upload_id.to_string())
+        .bind(i64::from(rf))
         .bind(idempotency_key)
         .bind(request_fingerprint)
         .bind(target_file_name)
@@ -744,21 +746,21 @@ impl MetadataRepository {
             ));
         }
 
+        let missing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM upload_chunks c JOIN uploads u USING(upload_id) WHERE c.upload_id=? AND (SELECT storage_mode FROM cluster_settings WHERE id=1)='remote_cluster' AND (SELECT count(*) FROM upload_evidence e JOIN durable_replicas r USING(generation_id,node_id) WHERE e.upload_id=c.upload_id AND e.generation_id=c.generation_id AND r.observation='VALID')<u.requested_rf)").bind(upload_id.to_string()).fetch_one(&mut *tx).await?;
+        if missing {
+            return Err(CoordinatorError::InsufficientReplicas);
+        }
         let insert_file = sqlx::query(
             "INSERT INTO files (
                 file_id, name, size_bytes, file_plaintext_digest, chunk_size_bytes,
-                effective_replication_factor, state, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, 1, 'COMMITTED', ?, ?)",
+                legacy_single_copy,effective_replication_factor, state, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, 1,(SELECT requested_rf FROM uploads WHERE upload_id=?), 'COMMITTED', ?, ?)",
         )
         .bind(file_id.to_string())
         .bind(name)
         .bind(size_i64)
         .bind(file_digest.to_string())
-        .bind(cs_i64)
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await;
+        .bind(cs_i64).bind(upload_id.to_string()).bind(&now).bind(&now).execute(&mut *tx).await;
 
         if let Err(sqlx::Error::Database(db_err)) = &insert_file
             && db_err.is_unique_violation()
@@ -1332,6 +1334,7 @@ impl MetadataRepository {
 
         Ok(meshdrive_protocol::NodeSummary {
             node_id,
+            failure_domain: failure_domain.map(str::to_owned),
             display_name: display_name.to_owned(),
             endpoint_url: endpoint_url.to_owned(),
             operational_intent: meshdrive_protocol::NodeOperationalIntent::Active,
@@ -1377,7 +1380,7 @@ impl MetadataRepository {
             .await?;
         let rows = sqlx::query(
             "SELECT n.node_id, n.display_name, n.endpoint_url, n.operational_intent,
-                    n.protocol_version, n.configured_quota_bytes,
+                    n.failure_domain,n.protocol_version, n.configured_quota_bytes,
                     h.observed_health, h.last_seen_at, h.consecutive_failures,
                     h.managed_payload_bytes, h.allocatable_bytes, h.last_error
              FROM storage_nodes n
@@ -1409,7 +1412,7 @@ impl MetadataRepository {
     ) -> Result<meshdrive_protocol::NodeSummary, CoordinatorError> {
         let row = sqlx::query(
             "SELECT n.node_id, n.display_name, n.endpoint_url, n.operational_intent,
-                    n.protocol_version, n.configured_quota_bytes,
+                    n.failure_domain,n.protocol_version, n.configured_quota_bytes,
                     h.observed_health, h.last_seen_at, h.consecutive_failures,
                     h.managed_payload_bytes, h.allocatable_bytes, h.last_error
              FROM storage_nodes n
@@ -1429,6 +1432,7 @@ impl MetadataRepository {
         &self,
         mode: crate::config::StorageMode,
         stale_secs: u64,
+        rf: u16,
     ) -> Result<meshdrive_protocol::ClusterSummaryResponse, CoordinatorError> {
         let total_i64: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_nodes")
             .fetch_one(&self.pool)
@@ -1454,16 +1458,17 @@ impl MetadataRepository {
             total_nodes: u64::try_from(total_i64).unwrap_or(0),
             eligible_nodes: u64::try_from(eligible_i64).unwrap_or(0),
             unavailable_nodes: u64::try_from(unavailable_i64).unwrap_or(0),
-            effective_replication_factor: 1,
+            effective_replication_factor: rf,
+            replication: self.replication_summary(stale_secs).await?,
         })
     }
 
     /// Lists all non-retired nodes for background health polling.
     pub async fn list_pollable_nodes(
         &self,
-    ) -> Result<Vec<(meshdrive_core::NodeId, String, String, u32)>, CoordinatorError> {
+    ) -> Result<Vec<(meshdrive_core::NodeId, String, String, i64)>, CoordinatorError> {
         let rows = sqlx::query(
-            "SELECT n.node_id, n.endpoint_url, n.outbound_credential_ref, h.consecutive_failures
+            "SELECT n.node_id, n.endpoint_url, n.outbound_credential_ref, h.capacity_epoch
              FROM storage_nodes n
              JOIN node_health h ON h.node_id = n.node_id
              WHERE n.operational_intent != 'RETIRED'",
@@ -1479,13 +1484,8 @@ impl MetadataRepository {
             })?;
             let endpoint: String = row.try_get("endpoint_url")?;
             let cred_ref: String = row.try_get("outbound_credential_ref")?;
-            let fails: i64 = row.try_get("consecutive_failures")?;
-            out.push((
-                node_id,
-                endpoint,
-                cred_ref,
-                u32::try_from(fails).unwrap_or(0),
-            ));
+            let fails: i64 = row.try_get("capacity_epoch")?;
+            out.push((node_id, endpoint, cred_ref, fails));
         }
         Ok(out)
     }
@@ -1495,12 +1495,51 @@ impl MetadataRepository {
         &self,
         node_id: meshdrive_core::NodeId,
         cap: &meshdrive_protocol::NodeCapacityResponse,
+        epoch: i64,
     ) -> Result<(), CoordinatorError> {
         let now = now_rfc3339();
         let managed_i64 = cap.managed_payload_bytes.to_sqlite_i64()?;
         let alloc_i64 = cap.allocatable_bytes.to_sqlite_i64()?;
         let _gate = self.write_gate.lock().await;
         let mut tx = self.pool.begin().await?;
+        let current: i64 =
+            sqlx::query_scalar("SELECT capacity_epoch FROM node_health WHERE node_id=?")
+                .bind(node_id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        if cap.node_id != node_id {
+            return Err(CoordinatorError::IntegrityFailure(
+                "capacity owner mismatch".into(),
+            ));
+        }
+        if current != epoch {
+            return Ok(());
+        }
+        // Accept reductions immediately. A busy observation cannot establish
+        // which of our pending debits its free-space estimate already covers.
+        let (pending,uncertain,old):(i64,i64,i64)=sqlx::query_as("SELECT
+          coalesce((SELECT sum(bytes) FROM capacity_reservations WHERE node_id=?1 AND state IN ('RESERVED','WRITING')),0),
+          coalesce((SELECT sum(bytes) FROM capacity_reservations WHERE node_id=?1 AND state='UNCERTAIN'),0),
+          allocatable_bytes FROM node_health WHERE node_id=?1").bind(node_id.to_string()).fetch_one(&mut *tx).await?;
+        let busy = pending > 0 || cap.reserved_bytes.as_u64() > 0 || cap.staging_bytes.as_u64() > 0;
+        let legacy:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chunk_replicas WHERE node_id=? AND placement_state='UNCERTAIN' AND attempt_id IS NULL)").bind(node_id.to_string()).fetch_one(&mut *tx).await?;
+        let alloc_i64 = if legacy {
+            0
+        } else if busy || uncertain > 0 {
+            // No credit on a busy poll. The second ceiling assumes none
+            // of the unresolved requests are reflected by this snapshot.
+            old.min(
+                alloc_i64
+                    .saturating_sub(pending)
+                    .saturating_sub(uncertain)
+                    .max(0),
+            )
+        } else {
+            alloc_i64
+        };
+        if !busy {
+            sqlx::query("UPDATE capacity_reservations SET state='SETTLED',updated_at=? WHERE node_id=? AND state='CONFIRMED'").bind(&now).bind(node_id.to_string()).execute(&mut *tx).await?;
+        }
         let quota = cap.configured_quota_bytes.to_sqlite_i64()?;
         sqlx::query(
             "UPDATE storage_nodes SET configured_quota_bytes=?, updated_at=?
@@ -1514,7 +1553,7 @@ impl MetadataRepository {
         .await?;
         sqlx::query(
             "UPDATE node_health
-             SET observed_health = 'HEALTHY',
+             SET capacity_frozen=?,capacity_epoch=capacity_epoch+1, observed_health = 'HEALTHY',
                  observed_at = ?,
                  last_seen_at = ?,
                  consecutive_failures = 0,
@@ -1523,6 +1562,7 @@ impl MetadataRepository {
                  last_error = NULL
              WHERE node_id = ?",
         )
+        .bind(legacy || busy)
         .bind(&cap.observed_at)
         .bind(&now)
         .bind(managed_i64)
@@ -1561,7 +1601,7 @@ impl MetadataRepository {
 
         sqlx::query(
             "UPDATE node_health
-             SET observed_health = ?,
+             SET capacity_epoch=capacity_epoch+1,observed_health = ?,
                  observed_at = ?,
                  consecutive_failures = ?,
                  last_error = ?
@@ -1575,161 +1615,6 @@ impl MetadataRepository {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    /// Lists `ACTIVE` + `HEALTHY` nodes with fresh observations (`observed_at >= stale_cutoff`).
-    pub async fn list_eligible_nodes(
-        &self,
-        stale_cutoff_rfc3339: &str,
-    ) -> Result<Vec<crate::cluster::EligibleNodeCandidate>, CoordinatorError> {
-        let rows = sqlx::query(
-            "SELECT n.node_id, n.endpoint_url, n.outbound_credential_ref, h.allocatable_bytes
-             FROM storage_nodes n
-             JOIN node_health h ON h.node_id = n.node_id
-             WHERE n.operational_intent = 'ACTIVE'
-               AND h.observed_health = 'HEALTHY'
-               AND n.protocol_version = ? AND julianday(h.observed_at) BETWEEN julianday(?) AND julianday('now')+1.0/86400",
-        )
-        .bind(i64::from(
-            meshdrive_protocol::CURRENT_PROTOCOL_VERSION.as_u16(),
-        ))
-        .bind(stale_cutoff_rfc3339)
-        .fetch_all(&self.pool)
-        .await?;
-
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let id_str: String = row.try_get("node_id")?;
-            let node_id: meshdrive_core::NodeId = id_str.parse().map_err(|_| {
-                CoordinatorError::IntegrityFailure("corrupted node_id in database".to_owned())
-            })?;
-            let alloc_i64: Option<i64> = row.try_get("allocatable_bytes")?;
-            out.push(crate::cluster::EligibleNodeCandidate {
-                node_id,
-                endpoint_url: row.try_get("endpoint_url")?,
-                outbound_credential_ref: row.try_get("outbound_credential_ref")?,
-                allocatable_bytes: u64::try_from(alloc_i64.unwrap_or(0)).unwrap_or(0),
-            });
-        }
-        Ok(out)
-    }
-
-    /// Persists an intended `WRITING` physical placement before sending a remote `PUT`.
-    pub async fn create_intended_placement(
-        &self,
-        generation_id: ChunkGenerationId,
-        node_id: meshdrive_core::NodeId,
-        expected_len: ByteCount,
-        expected_digest: PayloadDigest,
-        stale_secs: u64,
-    ) -> Result<(), CoordinatorError> {
-        let now = now_rfc3339();
-        let len_i64 = expected_len.to_sqlite_i64()?;
-        let _gate = self.write_gate.lock().await;
-        let mut tx = self.pool.begin().await?;
-        // Debit the estimate until the next node observation. The node still
-        // arbitrates concurrent reservations against actual free space.
-        let debit = sqlx::query(
-            "UPDATE node_health SET allocatable_bytes=allocatable_bytes-?
-            WHERE node_id=? AND observed_health='HEALTHY' AND allocatable_bytes>=?
-            AND julianday(observed_at) BETWEEN julianday('now')-?/86400.0 AND julianday('now')+1.0/86400
-            AND EXISTS(SELECT 1 FROM storage_nodes n WHERE n.node_id=node_health.node_id
-                       AND n.operational_intent='ACTIVE' AND n.protocol_version=?)",
-        )
-        .bind(len_i64)
-        .bind(node_id.to_string())
-        .bind(len_i64)
-        .bind(i64::try_from(stale_secs).unwrap_or(0))
-        .bind(i64::from(
-            meshdrive_protocol::CURRENT_PROTOCOL_VERSION.as_u16(),
-        ))
-        .execute(&mut *tx)
-        .await?;
-        if debit.rows_affected() != 1 {
-            return Err(CoordinatorError::ServiceUnavailable(
-                "node capacity changed".into(),
-            ));
-        }
-        sqlx::query(
-            "INSERT INTO chunk_replicas (
-                generation_id, node_id, placement_state,
-                expected_payload_length, expected_payload_digest,
-                last_verified_at, created_at, updated_at
-             ) VALUES (?, ?, 'WRITING', ?, ?, NULL, ?, ?)",
-        )
-        .bind(generation_id.to_string())
-        .bind(node_id.to_string())
-        .bind(len_i64)
-        .bind(expected_digest.to_string())
-        .bind(&now)
-        .bind(&now)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Conditionally marks a physical placement `CONFIRMED` after durable node acknowledgement.
-    pub async fn confirm_placement(
-        &self,
-        generation_id: ChunkGenerationId,
-        node_id: meshdrive_core::NodeId,
-    ) -> Result<(), CoordinatorError> {
-        let now = now_rfc3339();
-        let _gate = self.write_gate.lock().await;
-        let changed=sqlx::query(
-            "UPDATE chunk_replicas
-             SET placement_state = 'CONFIRMED',
-                 last_verified_at = ?,
-                 updated_at = ?
-             WHERE generation_id = ? AND node_id = ? AND placement_state='WRITING'
-             AND EXISTS(SELECT 1 FROM chunks WHERE expected_generation_id=chunk_replicas.generation_id AND state='CREATING')",
-        )
-        .bind(&now)
-        .bind(&now)
-        .bind(generation_id.to_string())
-        .bind(node_id.to_string())
-        .execute(&self.pool)
-        .await?;
-        if changed.rows_affected() != 1 {
-            return Err(CoordinatorError::Conflict("placement claim expired".into()));
-        }
-        Ok(())
-    }
-
-    /// Marks an unresolved remote placement as `UNCERTAIN`.
-    pub async fn mark_placement_uncertain(
-        &self,
-        generation_id: ChunkGenerationId,
-        node_id: meshdrive_core::NodeId,
-    ) -> Result<(), CoordinatorError> {
-        let now = now_rfc3339();
-        let _gate = self.write_gate.lock().await;
-        sqlx::query(
-            "UPDATE chunk_replicas
-             SET placement_state = 'UNCERTAIN',
-                 updated_at = ?
-             WHERE generation_id = ? AND node_id = ? AND placement_state = 'WRITING'",
-        )
-        .bind(&now)
-        .bind(generation_id.to_string())
-        .bind(node_id.to_string())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// Writes target only an intended placement. Reads require confirmation.
-    pub(crate) async fn placement(
-        &self,
-        id: ChunkGenerationId,
-        writing: bool,
-    ) -> Result<(String, String, String, i64, String), CoordinatorError> {
-        sqlx::query_as("SELECT n.node_id,n.endpoint_url,n.outbound_credential_ref,r.expected_payload_length,r.expected_payload_digest
-            FROM chunk_replicas r JOIN storage_nodes n ON n.node_id=r.node_id
-            WHERE r.generation_id=? AND r.placement_state=?")
-            .bind(id.to_string()).bind(if writing{"WRITING"}else{"CONFIRMED"})
-            .fetch_optional(&self.pool).await?.ok_or_else(||CoordinatorError::ServiceUnavailable("no matching remote placement".into()))
     }
 }
 
@@ -1771,6 +1656,7 @@ fn row_to_node_summary(
 
     Ok(meshdrive_protocol::NodeSummary {
         node_id,
+        failure_domain: row.try_get("failure_domain")?,
         display_name: row.try_get("display_name")?,
         endpoint_url: row.try_get("endpoint_url")?,
         operational_intent,

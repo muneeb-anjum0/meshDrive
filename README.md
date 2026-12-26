@@ -1,6 +1,6 @@
 # MeshDrive
 
-MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which node holds each immutable chunk, so clients need only a filename and a file ID. This development build supports persistent deduplication, verified streaming and single-copy distributed placement. **Use disposable, non-sensitive files.** Payloads and bearer tokens cross the development network in plaintext.
+MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. This development build supports persistent deduplication, verified streaming and replicated placement with read failover. **Use disposable, non-sensitive files.** Payloads and bearer tokens cross the development network in plaintext.
 
 ## Running a cluster
 
@@ -13,7 +13,7 @@ python3 deploy/demo.py --docker
 python3 deploy/demo.py --cluster "$HOME/meshdrive-lab"
 ```
 
-The native and Docker smoke tests each create three nodes and a coordinator, verify a 9 MiB transfer, restart all four, check deduplication and stop an owner. Each verifies that a duplicate upload fails while the owner is offline and that retrieval recovers after restart. They remove their temporary clusters. The last command provisions a **new** persistent Compose directory and leaves it running. See [deployment](docs/deployment/deployment-model.md) for startup and cleanup.
+The native and Docker smoke tests each create three nodes and a coordinator, verify a 9 MiB transfer, restart all four, check deduplication and stop an owner. They compare the two physical copies of each generation, download during the outage and reject a fresh RF3 upload with only two nodes available. Use `--rf1` to run the historical single-copy scenario. They remove their temporary clusters. The last command provisions a **new** persistent Compose directory and leaves it running. See [deployment](docs/deployment/deployment-model.md) for startup and cleanup.
 
 From the persistent directory, upload and retrieve a file with curl. This example passes the admin header through stdin to keep it out of process arguments.
 
@@ -31,49 +31,73 @@ id=$(python3 -c 'import json; print(json.load(open("result.json"))["file_id"])')
 mesh_request "$base/files/$id/download" -o restored.txt && cmp sample.txt restored.txt
 ```
 
+To exercise failover in that cluster, stop one service and verify the same file. The automated demos deliberately stop a known owner.
+
+```bash
+docker compose stop node1
+mesh_request "$base/files/$id/download" -o outage.txt && cmp sample.txt outage.txt
+mesh_request -X POST "$base/files/$id/verify"
+mesh_request "$base/cluster"
+docker compose start node1
+```
+
+## Replication and placement
+
+Remote uploads default to two copies per chunk. Set `default_replication_factor` in coordinator TOML or send `X-Replication-Factor: 3` for a specific upload. Remote RF ranges from 1 to 5. Local mode and files created before this upgrade retain RF1. An empty file requires no placement.
+
+The coordinator chooses fresh healthy active nodes with room for the entire encoded chunk. It prefers a new known failure domain, then more remaining capacity, then the lowest node ID. A SQLite transaction reserves space before parallel writes. Nodes still enforce their own quotas. An uncertain write stays charged. Each new manifest requires enough distinct verified copies or the upload fails.
+
+An upload can reuse checked copies or extend an existing generation with matching bytes. Shared generations inherit the highest requirement among live files. A read tries recorded copies in order and verifies each whole chunk before streaming. Discard incomplete downloads. The coordinator checks the whole-file digest before sending the final frame.
+
 ## Current architecture
 
 ```mermaid
 flowchart LR
     Client -->|Bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
-    Coordinator -->|HTTP| A[Node A]
-    Coordinator -->|HTTP| B[Node B]
-    Coordinator -->|HTTP| C[Node C]
+    Coordinator -->|Generation X| A[Node A]
+    Coordinator -->|Generation X| B[Node B]
+    Coordinator -->|Other chunks| C[Node C]
 ```
 
 ### Upload
 
 ```mermaid
 sequenceDiagram
-    Client->>Coordinator: POST file stream
-    loop Each plaintext chunk
-        Coordinator->>SQLite: Resolve digest and generation
-        alt Existing active generation
-            Coordinator->>Node: Verify confirmed object
-            Node-->>Coordinator: Generation, length and digest evidence
-        else New generation
-            Coordinator->>SQLite: Claim and record WRITING
-            Coordinator->>Node: PUT encoded object with expected owner
-            Node-->>Coordinator: Durable receipt or reconciled verification
-            Coordinator->>SQLite: Confirm and activate
+    Client->>Coordinator: Stream file with optional RF
+    loop Each chunk
+        Coordinator->>SQLite: Resolve digest or claim generation
+        opt Active generation
+            Coordinator->>Nodes: GET recorded copies until sufficient
+            Coordinator->>SQLite: Record independent checks
+        end
+        opt Additional copies needed
+            Coordinator->>SQLite: Reserve distinct destinations atomically
+            Coordinator->>Nodes: Parallel PUT of identical envelope
+            Nodes-->>Coordinator: Receipt or verification after ambiguity
+            Coordinator->>SQLite: Fence outcomes and activate new generation
         end
     end
-    Coordinator->>SQLite: Check receipts and commit manifest
-    Coordinator-->>Client: File ID on success
+    Coordinator->>SQLite: Recheck evidence and commit manifest together
+    Coordinator-->>Client: File ID after commit
 ```
 
 ### Download
 
 ```mermaid
-flowchart LR
-    Manifest --> Placement --> GET --> BLAKE3 --> Decode --> PlaintextCheck
-    PlaintextCheck --> Last{Last chunk?}
+flowchart TD
+    Manifest --> Next{Another recorded owner?}
+    Next -->|Yes| GET[Fetch a complete bounded response]
+    GET --> Valid{Owner, length and digest valid?}
+    Valid -->|No| Next
+    Valid -->|Yes| Decode[Decode and check plaintext]
+    Decode --> Last{Last chunk?}
     Last -->|No| Stream[Send verified chunk]
-    Stream --> Placement
+    Stream --> Next
     Last -->|Yes| Whole{File size and digest valid?}
     Whole -->|Yes| Finish[Release final frame]
     Whole -->|No| Fail[Abort transfer]
+    Next -->|No| Fail
 ```
 
 ### Health polling
@@ -99,7 +123,7 @@ flowchart TB
     Store --> Core[meshdrive-core]
 ```
 
-The crates live under `crates/`. Tokio and Axum handle HTTP, SQLx manages SQLite and Reqwest connects to nodes. See [ADR 0014](docs/adr/0014-remote-storage.md) and the [Phase 4 report](docs/phases/phase-04-report.md).
+The crates live under `crates/`. Tokio and Axum handle HTTP, SQLx manages SQLite and Reqwest connects to nodes. See [replication and capacity](docs/architecture/replication-placement.md), [Phase 5 evidence](docs/phases/phase-05-report.md), [ADR 0014](docs/adr/0014-remote-storage.md) and the [Phase 4 report](docs/phases/phase-04-report.md).
 
 ## Build, Test, and Demonstrations
 
@@ -126,7 +150,11 @@ cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 - `POST /api/v1/files/{id}/verify` (server-side chunk and whole-file integrity scrub)
 - `GET /api/v1/transfers` and `GET /api/v1/transfers/{id}` (upload operation status)
 
-## Future architecture (Phases 5–13)
+## Roadmap
+
+Phases 0 through 5 cover the design, local storage, coordinator, authenticated nodes and replication. Encryption and recovery are planned next. CLI, web, hardening, failure tests, benchmarking and packaging follow. There is one coordinator and no automatic repair.
+
+## Future architecture (Phases 6–13)
 
 ```mermaid
 flowchart TB
@@ -151,7 +179,7 @@ flowchart TB
 Use an isolated network and synchronize the host clocks. A poll rejects observations older than `health_stale_after_secs` or more than one second in the future. Issue a separate random token for each node. The admin controls where enrollment sends a credential, so verify the endpoint before enrollment. The generated configs and credential files must remain private. The distributed smoke tests use three processes or containers on one host, which share a disk failure domain.
 
 
-- MeshDrive stores unencrypted `MDDEV01\0` development payloads on one node or the local development store (effective replication factor is `1`, so there is no node-loss redundancy yet).
+- MeshDrive stores unencrypted `MDDEV01\0` development payloads on distinct nodes or in a single local development store. RF1 has no node-loss redundancy.
 - The coordinator binds to loopback (`127.0.0.1`) by default and requires `development_mode = true`.
 - Physical garbage collection is disabled; logically deleted files retain their physical chunks on disk.
 - Losing the coordinator's SQLite database without backups makes stored chunks unrecoverable.

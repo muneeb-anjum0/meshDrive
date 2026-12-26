@@ -167,6 +167,8 @@ pub struct EnrollNodeRequest {
 /// Public summary of a registered storage node (never includes credentials).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSummary {
+    /// Operator-provided common failure boundary, if known.
+    pub failure_domain: Option<String>,
     /// Persistent node identity.
     pub node_id: NodeId,
     /// Display name.
@@ -209,6 +211,9 @@ pub struct NodeListResponse {
 /// Response from `GET /api/v1/cluster`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterSummaryResponse {
+    /// Counts for distinct generations referenced by live files.
+    #[serde(default)]
+    pub replication: ReplicationSummary,
     /// Operating mode (`"local_development"` or `"remote_cluster"`).
     pub storage_mode: String,
     /// Total registered nodes.
@@ -217,6 +222,39 @@ pub struct ClusterSummaryResponse {
     pub eligible_nodes: u64,
     /// Nodes currently `UNREACHABLE` or `OFFLINE`.
     pub unavailable_nodes: u64,
-    /// Effective replication factor (`1` in Phase 4).
+    /// Default replication factor for new uploads.
     pub effective_replication_factor: u16,
+}
+
+/// Durable receipts, last observations and outstanding byte charges.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicationSummary {
+    /// Distinct referenced remote generations.
+    pub generations: u64,
+    /// Generations with too few historical receipts.
+    pub under_replicated: u64,
+    /// Generations below the recent live verification target.
+    pub insufficient_recent_verification: u64,
+    /// Generations with no recently verified live copy.
+    pub no_observed_readable_copy: u64,
+    /// Generations below the target number of known domains.
+    pub reduced_domain_diversity: u64,
+    /// Historical durable receipts.
+    pub confirmed: u64,
+    /// Owners offline or unreachable.
+    pub unreachable: u64,
+    /// Owners with stale or inconclusive checks.
+    pub unknown: u64,
+    /// Last reported missing.
+    pub missing: u64,
+    /// Last reported corrupt.
+    pub corrupt: u64,
+    /// Charged before dispatch.
+    pub reserved_bytes: u64,
+    /// Charged during dispatch.
+    pub writing_bytes: u64,
+    /// Confirmed pending fresh telemetry.
+    pub unsettled_bytes: u64,
+    /// Charged despite ambiguous outcomes.
+    pub uncertain_bytes: u64,
 }

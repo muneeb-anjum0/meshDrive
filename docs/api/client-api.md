@@ -1,11 +1,13 @@
 # Client REST API Specification (`/api/v1/`)
 
-## Phase 4 implementation
+## Phase 5 implementation
 
 Admin bearer authentication protects GET /api/v1/cluster, GET and POST /api/v1/nodes and GET /api/v1/nodes/{id}. Enrollment requires expected_node_id, display_name, endpoint_url and outbound_credential_ref pointing to state_dir/credentials/<UUID>. failure_domain is optional.
-File uploads accept only replication_factor=1 in the query or 1 in X-Replication-Factor or X-MeshDrive-Replication-Factor. Omitting the option selects one copy.
+Use `?replication_factor=2`, `X-Replication-Factor` or `X-MeshDrive-Replication-Factor`. Values must agree. Remote uploads accept 1 through 5, default 2. Local uploads accept only 1. Insufficient destinations return 507. Idempotency keys include the effective RF in request matching.
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+`GET /api/v1/cluster` reports the default and a `replication` aggregate. File metadata retains its own effective RF. `POST /api/v1/files/{id}/verify` returns file status plus `replicas` totals across manifest entries, including repeated entries. `below_requirement` counts entries short of verified copies. An intact file can have degraded replicas. `UNAVAILABLE` covers inconclusive exhaustion. See [accounting and observation semantics](../architecture/replication-placement.md).
+
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 

@@ -216,3 +216,11 @@ impl CoordinatorLock {
         &self.path
     }
 }
+
+impl Drop for CoordinatorLock {
+    fn drop(&mut self) {
+        // A concurrently spawned subprocess may briefly inherit a descriptor
+        // until exec. Release ownership explicitly at the end of our lifetime.
+        let _ = self._file.unlock();
+    }
+}

@@ -111,6 +111,9 @@ pub struct CoordinatorConfig {
     /// Storage operating mode (`local_development` or `remote_cluster`).
     #[serde(default)]
     pub storage_mode: StorageMode,
+    /// Defaults to two remotely and one locally.
+    #[serde(default)]
+    pub default_replication_factor: Option<meshdrive_core::ReplicationFactor>,
     /// Allows binding to non-loopback container interfaces inside isolated Docker networks.
     #[serde(default)]
     pub allow_docker_network_bind: bool,
@@ -201,6 +204,7 @@ impl CoordinatorConfig {
             shutdown_grace_secs: DEFAULT_SHUTDOWN_GRACE_SECS,
             upload_idle_timeout_secs: DEFAULT_UPLOAD_IDLE_TIMEOUT_SECS,
             storage_mode: StorageMode::LocalDevelopment,
+            default_replication_factor: None,
             allow_docker_network_bind: false,
             allow_docker_node_endpoints: false,
             health_poll_interval_secs: DEFAULT_HEALTH_POLL_INTERVAL_SECS,
@@ -223,6 +227,15 @@ impl CoordinatorConfig {
     ///
     /// When `allow_small_test_chunks` is `false`, production chunk-size bounds apply.
     pub fn validate(&self, allow_small_test_chunks: bool) -> Result<ChunkSize, CoordinatorError> {
+        if self.storage_mode == StorageMode::LocalDevelopment
+            && self
+                .default_replication_factor
+                .is_some_and(|r| r.get() != 1)
+        {
+            return Err(CoordinatorError::InvalidInput(
+                "local storage requires RF1".into(),
+            ));
+        }
         if !self.development_mode {
             return Err(CoordinatorError::InvalidInput(
                 "Phase 3 stores unencrypted development payloads; `development_mode = true` must be explicitly enabled".to_owned(),

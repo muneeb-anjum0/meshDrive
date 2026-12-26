@@ -1,5 +1,4 @@
-//! Remote storage-node HTTP client, SSRF endpoint validation, credential loading,
-//! and deterministic node selection.
+//! Remote storage-node HTTP client, SSRF endpoint validation, and credential loading.
 
 use std::net::IpAddr;
 use std::time::Duration;
@@ -19,36 +18,6 @@ use crate::error::CoordinatorError;
 
 /// Maximum bounded attempts for idempotent remote node operations.
 pub const MAX_REMOTE_ATTEMPTS: usize = 3;
-
-/// Candidate node for Phase 4 single-replica placement selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EligibleNodeCandidate {
-    /// Persistent node identity.
-    pub node_id: NodeId,
-    /// Validated base endpoint URL.
-    pub endpoint_url: String,
-    /// Outbound credential file reference.
-    pub outbound_credential_ref: String,
-    /// Last observed allocatable bytes.
-    pub allocatable_bytes: u64,
-}
-
-/// Selects one eligible node deterministically: highest `allocatable_bytes` among
-/// nodes with `allocatable_bytes >= payload_len`, tie-breaking by `node_id` ascending.
-#[must_use]
-pub fn select_eligible_node(
-    candidates: &[EligibleNodeCandidate],
-    payload_len: u64,
-) -> Option<&EligibleNodeCandidate> {
-    candidates
-        .iter()
-        .filter(|c| c.allocatable_bytes >= payload_len)
-        .max_by(|a, b| {
-            a.allocatable_bytes
-                .cmp(&b.allocatable_bytes)
-                .then_with(|| b.node_id.cmp(&a.node_id))
-        })
-}
 
 /// Validates a storage-node endpoint URL to prevent SSRF and credential-leakage risks.
 pub fn validate_node_endpoint(
@@ -129,7 +98,7 @@ pub fn load_outbound_credential(path: &str) -> Result<SecretString, CoordinatorE
 pub struct RemoteNodeClient {
     client: reqwest::Client,
     max_payload_bytes: u64,
-    owner: Option<NodeId>,
+    pub(crate) owner: Option<NodeId>,
 }
 
 impl RemoteNodeClient {
@@ -460,15 +429,30 @@ impl RemoteNodeClient {
         if status != StatusCode::OK {
             return Err(map_node_http_status(status, "get_chunk"));
         }
-        if resp
+        let declared = resp
             .headers()
             .get("x-meshdrive-payload-digest")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.parse::<PayloadDigest>().ok())
-            != Some(expected_digest)
-        {
+            .ok_or_else(|| {
+                CoordinatorError::IntegrityFailure("invalid node digest header".into())
+            })?;
+        if declared != expected_digest {
+            // A well-formed but contradictory header alone is inconclusive.
+            // Ask the pinned node to compare the physical object to our descriptor.
+            drop(resp);
+            use NodePayloadVerificationStatus::{DigestMismatch, InvalidObject, LengthMismatch};
+            let corrupt = self
+                .verify_chunk(endpoint, token, gen_id, expected_len, expected_digest)
+                .await
+                .is_ok_and(|e| matches!(e.status, LengthMismatch | DigestMismatch | InvalidObject));
             return Err(CoordinatorError::IntegrityFailure(
-                "invalid node digest header".into(),
+                if corrupt {
+                    "remote payload corrupted"
+                } else {
+                    "invalid node digest header"
+                }
+                .into(),
             ));
         }
         if let Some(cl) = resp.content_length()
@@ -549,6 +533,9 @@ fn map_reqwest_err(err: reqwest::Error) -> CoordinatorError {
 
 fn map_node_http_status(status: StatusCode, op: &str) -> CoordinatorError {
     match status {
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            CoordinatorError::IntegrityFailure("remote payload corrupted".into())
+        }
         StatusCode::UNAUTHORIZED => {
             CoordinatorError::Unauthorized(format!("node rejected credential during {op}"))
         }
@@ -594,123 +581,19 @@ async fn bounded_json<T: serde::de::DeserializeOwned>(
         .map_err(|_| CoordinatorError::ServiceUnavailable("invalid node response".into()))
 }
 
-use crate::storage::{PayloadTransport, TransportFuture};
-use meshdrive_storage::{PayloadMetadata, PutOutcome};
-
 #[derive(Debug)]
 pub(crate) struct RemoteAdapter {
+    pub stripes: Vec<tokio::sync::Mutex<()>>,
+    pub permits: tokio::sync::Semaphore,
+    pub stale_secs: u64,
     pub repo: crate::metadata::MetadataRepository,
     pub client: RemoteNodeClient,
     pub allow_docker: bool,
     pub credentials: std::path::PathBuf,
 }
 
-impl RemoteAdapter {
-    async fn target(
-        &self,
-        id: ChunkGenerationId,
-        writing: bool,
-        expected: Option<(ByteCount, PayloadDigest)>,
-    ) -> Result<
-        (
-            RemoteNodeClient,
-            String,
-            SecretString,
-            ByteCount,
-            PayloadDigest,
-        ),
-        CoordinatorError,
-    > {
-        let (owner, url, path, size, digest) = self.repo.placement(id, writing).await?;
-        let owner: NodeId = owner
-            .parse()
-            .map_err(|_| CoordinatorError::IntegrityFailure("invalid placement owner".into()))?;
-        if self.credentials.join(owner.to_string()) != std::path::Path::new(&path) {
-            return Err(CoordinatorError::IntegrityFailure(
-                "invalid placement credential".into(),
-            ));
-        }
-        let mut client = self.client.clone();
-        client.owner = Some(owner);
-        let len = ByteCount::from_sqlite_i64(size)?;
-        let digest: PayloadDigest = digest
-            .parse()
-            .map_err(|_| CoordinatorError::IntegrityFailure("invalid placement digest".into()))?;
-        if expected.is_some_and(|pair| pair != (len, digest)) {
-            return Err(CoordinatorError::IntegrityFailure(
-                "placement metadata mismatch".into(),
-            ));
-        }
-        let endpoint = validate_node_endpoint(&url, self.allow_docker)?;
-        Ok((
-            client,
-            endpoint,
-            load_outbound_credential(&path)?,
-            len,
-            digest,
-        ))
-    }
-}
-
-impl PayloadTransport for RemoteAdapter {
-    fn put_immutable_payload(
-        &self,
-        id: ChunkGenerationId,
-        len: ByteCount,
-        digest: PayloadDigest,
-        data: Bytes,
-    ) -> TransportFuture<'_, PutOutcome> {
-        Box::pin(async move {
-            let (client, url, token, ..) = self.target(id, true, Some((len, digest))).await?;
-            Ok(
-                if client
-                    .put_chunk(&url, &token, id, len, digest, data)
-                    .await?
-                {
-                    PutOutcome::Created
-                } else {
-                    PutOutcome::AlreadyPresent
-                },
-            )
-        })
-    }
-    fn get_verified_payload(
-        &self,
-        id: ChunkGenerationId,
-        len: ByteCount,
-        digest: PayloadDigest,
-    ) -> TransportFuture<'_, Bytes> {
-        Box::pin(async move {
-            let (client, url, token, ..) = self.target(id, false, Some((len, digest))).await?;
-            client.get_chunk(&url, &token, id, len, digest).await
-        })
-    }
-    fn verify_payload(
-        &self,
-        id: ChunkGenerationId,
-        len: ByteCount,
-        digest: PayloadDigest,
-    ) -> TransportFuture<'_, ()> {
-        Box::pin(async move {
-            let (client, url, token, ..) = self.target(id, false, Some((len, digest))).await?;
-            let evidence = client.verify_chunk(&url, &token, id, len, digest).await?;
-            if evidence.status != NodePayloadVerificationStatus::Valid {
-                return Err(CoordinatorError::IntegrityFailure(
-                    "remote verification failed".into(),
-                ));
-            }
-            Ok(())
-        })
-    }
-    fn inspect_payload(&self, id: ChunkGenerationId) -> TransportFuture<'_, PayloadMetadata> {
-        Box::pin(async move {
-            let (client, url, token, length, digest) = self.target(id, false, None).await?;
-            client.get_chunk(&url, &token, id, length, digest).await?;
-            Ok(PayloadMetadata {
-                generation_id: id,
-                length,
-                digest,
-            })
-        })
-    }
+pub(crate) async fn read_credential(path: String) -> Result<SecretString, CoordinatorError> {
+    tokio::task::spawn_blocking(move || load_outbound_credential(&path))
+        .await
+        .map_err(|_| CoordinatorError::Internal("credential worker failed".into()))?
 }

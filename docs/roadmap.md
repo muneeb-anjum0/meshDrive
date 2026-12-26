@@ -1,6 +1,6 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
-[Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
+[Phase 5 report](phases/phase-05-report.md) · [Replication decision](adr/0015-replication.md) · [Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
 
 ## 1. Fourteen-Phase Roadmap
 
@@ -12,7 +12,7 @@
 | **3** | **Done** | Coordinator & durable metadata | Phase 2 | SQLite WAL + migrations, `flock`, auth, `/api/v1/`, restart recovery | Metadata survives restart; constraints hold |
 | **3.1** | **Done** | Coordinator hardening | Phase 3 | Lifecycle guards and transport abstraction | Cancellation and shutdown regression tests |
 | **4** | **Done** | Distributed storage nodes | Phase 3, Docker | `meshdrive-node` daemon, `/internal/v1/`, health poller, 3-node Compose | Remote write/read works; auth enforced |
-| **5** | Planned | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
+| **5** | **Done** | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
 | **6** | Planned | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
 | **7** | Planned | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, generation-aware GC dry-run | Survives 1-node loss; repair restores RF |
 | **8** | Planned | Complete CLI | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
@@ -26,7 +26,7 @@
 
 ## 2. Target MVP limitations
 
-Phase 4 has no master key, encryption or garbage collection commands. These constraints describe the eventual MVP.
+Phase 5 has no master key, encryption or garbage collection commands. These constraints describe the eventual MVP.
 
 1. **Single Coordinator SPOF:** Coordinator downtime halts reads/writes; HA/Raft is post-MVP.
 2. **Data-Plane Bottleneck:** All upload/download bytes stream through the coordinator for encryption/decryption.

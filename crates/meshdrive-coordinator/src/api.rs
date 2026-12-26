@@ -114,7 +114,7 @@ async fn ready(State(state): State<AppState>) -> Response {
         ready: is_ready,
         development_mode: true,
         payload_format: DEV_PAYLOAD_FORMAT.to_owned(),
-        effective_replication_factor: 1,
+        effective_replication_factor: state.services.default_rf(),
     };
     let status = if is_ready {
         StatusCode::OK
@@ -154,13 +154,18 @@ async fn upload_file(
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |r| r.0.clone());
 
-    if options.replication_factor.is_some_and(|n| n != 1)
-        || ["x-replication-factor", "x-meshdrive-replication-factor"]
-            .iter()
-            .any(|name| headers.get_all(*name).iter().any(|value| value != "1"))
-    {
-        return CoordinatorError::InvalidInput("only replication factor 1 is supported".into())
-            .into_response_with_id(&req_id);
+    let mut requested = options.replication_factor.map(u16::from);
+    for name in ["x-replication-factor", "x-meshdrive-replication-factor"] {
+        for value in headers.get_all(name) {
+            let Some(n) = value.to_str().ok().and_then(|s| s.parse::<u16>().ok()) else {
+                return CoordinatorError::InvalidInput("invalid replication factor".into())
+                    .into_response_with_id(&req_id);
+            };
+            if requested.replace(n).is_some_and(|r| r != n) {
+                return CoordinatorError::InvalidInput("conflicting replication factors".into())
+                    .into_response_with_id(&req_id);
+            }
+        }
     }
     let raw_name = match headers.get("x-file-name").and_then(|v| v.to_str().ok()) {
         Some(n) => n.to_owned(),
@@ -213,7 +218,8 @@ async fn upload_file(
     let body_stream = req.into_body().into_data_stream();
     match state
         .services
-        .ingest_upload(
+        .ingest_with_rf(
+            requested,
             &raw_name,
             idempotency_key.as_deref(),
             expected_size,

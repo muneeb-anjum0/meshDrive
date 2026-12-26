@@ -86,6 +86,9 @@ impl CoordinatorRuntime {
                 ))
             }
             crate::config::StorageMode::RemoteCluster => Arc::new(crate::cluster::RemoteAdapter {
+                stripes: (0..64).map(|_| tokio::sync::Mutex::new(())).collect(),
+                permits: tokio::sync::Semaphore::new(16),
+                stale_secs: config.health_stale_after_secs,
                 repo: repo.clone(),
                 client: crate::cluster::RemoteNodeClient::new(
                     Duration::from_secs(config.remote_request_timeout_secs),

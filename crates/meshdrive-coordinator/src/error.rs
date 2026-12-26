@@ -15,6 +15,8 @@ use meshdrive_storage::StorageError;
 pub enum CoordinatorError {
     /// Invalid client input (filename, pagination, headers, size mismatch).
     InvalidInput(String),
+    /// Insufficient distinct storage destinations.
+    InsufficientReplicas,
     /// Missing or invalid bearer token.
     Unauthorized(String),
     /// Requested file or upload does not exist.
@@ -38,6 +40,7 @@ pub enum CoordinatorError {
 impl std::fmt::Display for CoordinatorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InsufficientReplicas => write!(f, "insufficient eligible replicas"),
             Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
             Self::Unauthorized(m) => write!(f, "unauthorized: {m}"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
@@ -107,6 +110,11 @@ impl CoordinatorError {
     #[must_use]
     pub fn to_http_parts(&self) -> (StatusCode, ErrorCode, String) {
         match self {
+            Self::InsufficientReplicas => (
+                StatusCode::INSUFFICIENT_STORAGE,
+                ErrorCode::InsufficientReplicas,
+                "insufficient eligible replicas".into(),
+            ),
             Self::InvalidInput(m) => (StatusCode::BAD_REQUEST, ErrorCode::InvalidInput, m.clone()),
             Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, ErrorCode::Unauthorized, m.clone()),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, ErrorCode::NotFound, m.clone()),

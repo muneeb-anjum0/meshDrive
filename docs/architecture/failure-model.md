@@ -1,10 +1,10 @@
 # Failure Model & Matrix
 
-## Phase 4 implementation
+## Phase 5 implementation
 
-Lost acknowledgments trigger same-generation verification. Unresolved placements remain uncertain. An unavailable owner prevents complete retrieval at RF 1.
+Lost acknowledgments trigger same-generation verification. Unresolved placements remain uncertain. A single unavailable owner can prevent retrieval at RF1. At RF2 the other copy can serve a complete verified chunk.
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 
@@ -14,8 +14,8 @@ See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The orig
 |---|---|---|---|---|---|
 | **F-01** | Client disconnects mid-upload | Cancel chunk tasks; upload → `ABORTED`; release `RESERVED` capacity | No partial file exposed | Startup/abort reconciliation; GC cleans orphans | Phase 3, 11 |
 | **F-02** | Duplicate upload request (`Idempotency-Key`) | Return existing `COMMITTED` file metadata or `409` if in progress | No duplicate file created | `uq_uploads_idempotency` constraint | Phase 3, 5 |
-| **F-03** | Storage-node HTTP timeout | Reservation → `UNCERTAIN`; try alternative node if available | Chunk not assumed lost | `HEAD` check reconciles `UNCERTAIN` | Phase 4, 5 |
-| **F-04** | Lost write acknowledgement | Same as F-03; retry `PUT` is idempotent for same `PayloadDigest` | No duplicate/corrupt chunk | Idempotent node `PUT` + `HEAD` check | Phase 4, 5 |
+| **F-03** | Storage-node HTTP timeout | Reservation → `UNCERTAIN`; try alternative node if available | Chunk not assumed lost | Authenticated verification can resolve a lost receipt before final uncertainty | Phase 4, 5 |
+| **F-04** | Lost write acknowledgement | Same as F-03; retry `PUT` is idempotent for same `PayloadDigest` | No duplicate/corrupt chunk | Idempotent node `PUT` and matching verification | Phase 4, 5 |
 | **F-05** | Storage-node process crash | Health → `UNREACHABLE` → `OFFLINE` after grace period | Surviving replicas readable | Repair engine restores `RF` on healthy node | Phase 4, 7 |
 | **F-06** | Storage-node restart | Node reloads local chunks + identity; returns `HEALTHY` | Committed `.mchk` intact | Health poll detects recovery | Phase 4, 7 |
 | **F-07** | Coordinator crash mid-upload | Interrupted upload → `ABORTED` on restart | Committed files untouched | Startup reconciler clears `CREATING`/`RESERVED` | Phase 3, 7 |

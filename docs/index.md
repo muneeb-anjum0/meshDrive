@@ -1,6 +1,6 @@
 # MeshDrive Documentation Index
 
-[Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
+[Phase 5 report](phases/phase-05-report.md) · [Replication decision](adr/0015-replication.md) · [Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
 
 ## Product & Roadmap
 - [Product Requirements & MVP Scope](product/requirements.md)

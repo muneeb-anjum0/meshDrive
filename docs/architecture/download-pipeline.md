@@ -1,21 +1,26 @@
 # Download Pipeline
 
-## Phase 4 implementation
+## Phase 5 implementation
 
-Read the ordered manifest through the selected PayloadTransport. A failed chunk ends the stream. Discard partial files even if the initial HTTP status indicated success.
+Read the ordered manifest through the selected PayloadTransport. Try fresh healthy owners first within each integrity tier, then other recorded owners. A failed attempt discards its complete buffer. Exhaustion ends the stream. Discard partial files even if the initial HTTP status indicated success.
 
 ```mermaid
-flowchart LR
-    Manifest --> Placement --> GET --> BLAKE3 --> Decode --> PlaintextCheck
-    PlaintextCheck --> Last{Last chunk?}
+flowchart TD
+    Manifest --> Next{Another recorded owner?}
+    Next -->|Yes| GET[Fetch a complete bounded response]
+    GET --> Valid{Owner, length and digest valid?}
+    Valid -->|No| Next
+    Valid -->|Yes| Decode[Decode and check plaintext]
+    Decode --> Last{Last chunk?}
     Last -->|No| Stream[Send verified chunk]
-    Stream --> Placement
+    Stream --> Next
     Last -->|Yes| Whole{File size and digest valid?}
     Whole -->|Yes| Finish[Release final frame]
     Whole -->|No| Fail[Abort transfer]
+    Next -->|No| Fail
 ```
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Future design reference
 

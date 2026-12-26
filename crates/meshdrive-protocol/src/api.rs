@@ -104,6 +104,8 @@ pub struct RenameFileRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum VerificationStatus {
+    /// Remote evidence is insufficient to establish file integrity.
+    Unavailable,
     /// Every chunk and the whole-file digest verified cleanly.
     Valid,
     /// One or more physical payloads are missing.
@@ -117,6 +119,9 @@ pub enum VerificationStatus {
 /// Response body for `POST /api/v1/files/{id}/verify`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyFileResponse {
+    /// Per-manifest-entry replica check totals, independent of file readability.
+    #[serde(default)]
+    pub replicas: ReplicaChecks,
     /// Verified file identifier.
     pub file_id: FileId,
     /// Overall verification outcome.
@@ -165,4 +170,25 @@ pub struct TransferListResponse {
     pub offset: u32,
     /// Total upload operations.
     pub total: u64,
+}
+
+/// Counts of physical checks, including repeated manifest entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaChecks {
+    /// Required copies per manifest entry.
+    pub required: u16,
+    /// Durable placements inspected.
+    pub confirmed: u64,
+    /// Successfully authenticated intact payloads.
+    pub verified: u64,
+    /// Absent payloads.
+    pub missing: u64,
+    /// Payloads failing integrity checks.
+    pub corrupt: u64,
+    /// Failed connections and timeouts.
+    pub unreachable: u64,
+    /// Other inconclusive checks.
+    pub unknown: u64,
+    /// Entries with too few verified copies.
+    pub below_requirement: u64,
 }

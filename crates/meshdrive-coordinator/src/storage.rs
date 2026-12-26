@@ -28,6 +28,30 @@ pub type TransportFuture<'a, T> =
 /// addressed by [`ChunkGenerationId`] without performing plaintext hashing,
 /// development-envelope encoding, or encryption.
 pub trait PayloadTransport: Send + Sync + std::fmt::Debug {
+    /// Ensure this upload has independent evidence on enough nodes.
+    fn ensure_replicas(
+        &self,
+        _upload: meshdrive_core::UploadId,
+        _rf: u16,
+        _id: ChunkGenerationId,
+        _data: Bytes,
+    ) -> TransportFuture<'_, ()> {
+        Box::pin(async {
+            Err(CoordinatorError::InvalidInput(
+                "replication requires remote transport".into(),
+            ))
+        })
+    }
+    /// Check every owner during explicit verification.
+    fn scrub<'a>(
+        &'a self,
+        id: ChunkGenerationId,
+        len: ByteCount,
+        digest: PayloadDigest,
+        _checks: &'a mut meshdrive_protocol::api::ReplicaChecks,
+    ) -> TransportFuture<'a, Bytes> {
+        self.get_verified_payload(id, len, digest)
+    }
     /// Persists an opaque immutable payload for `gen_id` and verifies its length and digest.
     fn put_immutable_payload(
         &self,

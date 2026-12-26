@@ -1,10 +1,10 @@
 # Formal System Invariants
 
-## Phase 4 implementation
+## Phase 5 implementation
 
-One active coordinator owns each state directory. Each generation has one intended owner. Only confirmed placements can be read. A health observation alone cannot prove payload integrity.
+One active coordinator owns each state directory. Each generation has at most one placement per node. Every committed reference carries a fixed replication requirement. Only confirmed placements can be read. A health observation alone cannot prove payload integrity.
 
-See [ADR 0014](../adr/0014-remote-storage.md) for the current contract. The original design below includes future capabilities.
+See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 
 ## Design reference
 
