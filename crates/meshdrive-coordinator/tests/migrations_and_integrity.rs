@@ -51,6 +51,9 @@ async fn migrations_pragmas_and_reopen_work() {
 async fn relational_and_check_constraints_enforce_invariants() {
     let dir = TempDir::new().unwrap();
     let repo = MetadataRepository::open(dir.path(), 4, 5000).await.unwrap();
+    repo.ensure_cluster_settings(meshdrive_core::ChunkSize::new(65536).unwrap())
+        .await
+        .unwrap();
     let now = "2026-12-09T00:00:00Z";
 
     let c1 = ChunkId::new();
@@ -76,7 +79,7 @@ async fn relational_and_check_constraints_enforce_invariants() {
     // ACTIVE generation without payload_digest must fail CHECK constraint
     assert!(
         sqlx::query(
-            "INSERT INTO chunk_generations (generation_id, chunk_id, payload_format, state, created_at)
+            "INSERT INTO chunk_generations (generation_id, chunk_id, legacy_format, state, created_at)
              VALUES (?, ?, 'development_plaintext_v1', 'ACTIVE', ?)",
         )
         .bind(g1.to_string())
@@ -89,7 +92,7 @@ async fn relational_and_check_constraints_enforce_invariants() {
 
     // Valid generation belonging to c1
     sqlx::query(
-        "INSERT INTO chunk_generations (generation_id, chunk_id, payload_format, payload_digest, payload_length, state, created_at)
+        "INSERT INTO chunk_generations (generation_id, chunk_id, legacy_format, payload_digest, payload_length, state, created_at)
          VALUES (?, ?, 'development_plaintext_v1', ?, 26, 'ACTIVE', ?)",
     )
     .bind(g1.to_string())

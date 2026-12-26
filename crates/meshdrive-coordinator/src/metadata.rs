@@ -161,18 +161,31 @@ impl MetadataRepository {
         chunk_size: ChunkSize,
         mode: crate::config::StorageMode,
     ) -> Result<(), CoordinatorError> {
+        self.bind_security(chunk_size, mode, None).await
+    }
+    pub(crate) async fn bind_security(
+        &self,
+        chunk_size: ChunkSize,
+        mode: crate::config::StorageMode,
+        key: Option<&str>,
+    ) -> Result<(), CoordinatorError> {
+        let format = if key.is_some() {
+            "mdch_xchacha20poly1305_v1"
+        } else {
+            DEV_PAYLOAD_FORMAT
+        };
         let now = now_rfc3339();
         let cs_i64 = chunk_size.as_byte_count().to_sqlite_i64()?;
         let cluster_id = Uuid::new_v4().hyphenated().to_string();
 
         sqlx::query(
-            "INSERT INTO cluster_settings (id, cluster_id, chunk_size_bytes, payload_format, storage_mode, created_at, updated_at)
-             VALUES (1, ?, ?, ?, ?, ?, ?)
+            "INSERT INTO cluster_settings (id, cluster_id, chunk_size_bytes, legacy_format, payload_format,key_id, storage_mode, created_at, updated_at)
+             VALUES (1, ?, ?, 'development_plaintext_v1',?,?, ?, ?, ?)
              ON CONFLICT(id) DO NOTHING",
         )
         .bind(&cluster_id)
         .bind(cs_i64)
-        .bind(DEV_PAYLOAD_FORMAT)
+        .bind(format).bind(key)
         .bind(mode.as_str())
         .bind(&now)
         .bind(&now)
@@ -180,7 +193,7 @@ impl MetadataRepository {
         .await?;
 
         let row = sqlx::query(
-            "SELECT chunk_size_bytes, payload_format, storage_mode FROM cluster_settings WHERE id = 1",
+            "SELECT chunk_size_bytes, payload_format,key_id, storage_mode FROM cluster_settings WHERE id = 1",
         )
         .fetch_one(&self.pool)
         .await?;
@@ -192,10 +205,17 @@ impl MetadataRepository {
                 "configured chunk_size_bytes ({cs_i64}) does not match persisted cluster setting ({persisted_cs})"
             )));
         }
-        if persisted_fmt != DEV_PAYLOAD_FORMAT {
-            return Err(CoordinatorError::InvalidInput(format!(
-                "persisted payload_format ({persisted_fmt}) is incompatible with Phase 4 ({DEV_PAYLOAD_FORMAT})"
-            )));
+        let persisted_key: Option<String> = row.try_get("key_id")?;
+        let mixed: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM chunk_generations WHERE payload_format!=?)",
+        )
+        .bind(format)
+        .fetch_one(&self.pool)
+        .await?;
+        if persisted_fmt != format || persisted_key.as_deref() != key || mixed {
+            return Err(CoordinatorError::InvalidInput(
+                "cluster security mode or encryption key mismatch".into(),
+            ));
         }
         if persisted_mode != mode.as_str() {
             return Err(CoordinatorError::Conflict(format!(
@@ -1148,8 +1168,8 @@ async fn insert_creating_generation(
 ) -> Result<(), CoordinatorError> {
     sqlx::query(
         "INSERT INTO chunk_generations (
-            generation_id, chunk_id, payload_format, payload_digest, payload_length, state, created_at
-         ) VALUES (?, ?, ?, NULL, NULL, 'CREATING', ?)",
+            generation_id, chunk_id, legacy_format,payload_format, payload_digest, payload_length, state, created_at
+         ) VALUES (?, ?, ?, (SELECT payload_format FROM cluster_settings WHERE id=1), NULL, NULL, 'CREATING', ?)",
     )
     .bind(gen_id.to_string())
     .bind(chunk_id.to_string())

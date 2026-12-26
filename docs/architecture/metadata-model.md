@@ -1,6 +1,8 @@
 # Metadata Database Design (SQLite)
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Migration 0005 retains the constrained old columns as legacy_format. Authoritative payload_format on cluster and generations must match. The secure cluster stores a BLAKE3 key_id and rejects a different key at startup. See [secure operation](../security/secure-cluster.md).
 
 Migration 0002 persists cluster_settings.storage_mode, storage_nodes, node_health and chunk_replicas. Placement rows reference generation and node IDs. Existing databases stay local.
 

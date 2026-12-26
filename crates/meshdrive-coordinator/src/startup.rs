@@ -28,7 +28,7 @@ pub struct CoordinatorRuntime {
     services: CoordinatorServices,
     router: Router,
     ready: Arc<AtomicBool>,
-    development_mode: bool,
+    tls: meshdrive_protocol::tls::Server,
     allow_docker_network_bind: bool,
     storage_mode: crate::config::StorageMode,
     health_poll_interval_secs: u64,
@@ -58,6 +58,8 @@ impl CoordinatorRuntime {
         allow_small_test_chunks: bool,
     ) -> Result<Self, CoordinatorError> {
         let chunk_size = config.validate(allow_small_test_chunks)?;
+        let tls = meshdrive_protocol::tls::Server::load(config.tls.as_ref())
+            .map_err(|_| CoordinatorError::InvalidInput("invalid TLS identity".into()))?;
         fs::create_dir_all(&config.state_dir).map_err(|e| {
             tracing::error!(error = %e, "failed to create coordinator state_dir");
             CoordinatorError::Internal("failed to create state directory".to_owned())
@@ -65,6 +67,11 @@ impl CoordinatorRuntime {
 
         let lock = CoordinatorLock::acquire(&config.state_dir)?;
         let tracker = LifecycleController::new(lock);
+        let cipher = config
+            .master_key_file
+            .as_deref()
+            .map(|path| crate::crypto::Cipher::load(path, config.chunk_size_bytes).map(Arc::new))
+            .transpose()?;
         let repo = MetadataRepository::open(
             &config.state_dir,
             config.db_max_connections,
@@ -86,11 +93,13 @@ impl CoordinatorRuntime {
                 ))
             }
             crate::config::StorageMode::RemoteCluster => Arc::new(crate::cluster::RemoteAdapter {
+                cipher: cipher.clone(),
                 stripes: (0..64).map(|_| tokio::sync::Mutex::new(())).collect(),
                 permits: tokio::sync::Semaphore::new(16),
                 stale_secs: config.health_stale_after_secs,
                 repo: repo.clone(),
-                client: crate::cluster::RemoteNodeClient::new(
+                client: crate::cluster::RemoteNodeClient::configured(
+                    config.node_ca_file.as_deref(),
                     Duration::from_secs(config.remote_request_timeout_secs),
                     max_payload_bytes.as_u64(),
                 )?,
@@ -98,8 +107,12 @@ impl CoordinatorRuntime {
                 credentials: config.state_dir.join("credentials"),
             }),
         };
-        repo.ensure_cluster_settings_with_mode(chunk_size, config.storage_mode)
-            .await?;
+        repo.bind_security(
+            chunk_size,
+            config.storage_mode,
+            cipher.as_ref().map(|key| key.id.as_str()),
+        )
+        .await?;
         let (aborted, retired) = repo.reconcile_on_startup().await?;
         if aborted > 0 || retired > 0 {
             tracing::info!(
@@ -109,9 +122,16 @@ impl CoordinatorRuntime {
             );
         }
 
-        let (auth, _generated) =
+        let (auth, generated_token) =
             AdminCredential::init_or_load(&config.state_dir, config.admin_token.as_ref())?;
+        if cipher.is_some()
+            && let Some(token) = &generated_token
+        {
+            crate::auth::validate_secure_token(token)?;
+        }
+        drop(generated_token);
         let services = CoordinatorServices::new(
+            cipher,
             repo.clone(),
             adapter,
             Arc::clone(&tracker),
@@ -132,7 +152,7 @@ impl CoordinatorRuntime {
             services,
             router,
             ready,
-            development_mode: config.development_mode,
+            tls,
             allow_docker_network_bind: config.allow_docker_network_bind,
             storage_mode: config.storage_mode,
             health_poll_interval_secs: config.health_poll_interval_secs,
@@ -181,7 +201,7 @@ impl CoordinatorRuntime {
         ),
         CoordinatorError,
     > {
-        if self.development_mode && !self.allow_docker_network_bind && !addr.ip().is_loopback() {
+        if !self.allow_docker_network_bind && !addr.ip().is_loopback() {
             return Err(CoordinatorError::InvalidInput(
                 "coordinator bind_addr must be loopback unless allow_docker_network_bind = true"
                     .to_owned(),
@@ -197,6 +217,7 @@ impl CoordinatorRuntime {
             CoordinatorError::Internal("failed to inspect bound address".to_owned())
         })?;
 
+        let listener = self.tls.listen(listener);
         let router = self.router.clone();
         let ready = Arc::clone(&self.ready);
         let repo = self.repo.clone();

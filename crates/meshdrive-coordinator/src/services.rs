@@ -19,7 +19,7 @@ use meshdrive_protocol::{
 use meshdrive_storage::{decode_dev_payload, encode_dev_payload};
 use tokio::sync::{Notify, Semaphore};
 
-use crate::cluster::{RemoteNodeClient, validate_node_endpoint};
+use crate::cluster::RemoteNodeClient;
 use crate::config::{CoordinatorConfig, StorageMode};
 use crate::error::CoordinatorError;
 use crate::lock::LifecycleController;
@@ -113,6 +113,7 @@ pub fn compute_request_fingerprint(
 /// Core coordinator application services.
 #[derive(Clone)]
 pub struct CoordinatorServices {
+    pub(crate) cipher: Option<Arc<crate::crypto::Cipher>>,
     repo: MetadataRepository,
     storage: Arc<dyn PayloadTransport>,
     tracker: Arc<LifecycleController>,
@@ -145,7 +146,8 @@ impl std::fmt::Debug for CoordinatorServices {
 
 impl CoordinatorServices {
     /// Constructs coordinator application services.
-    pub fn new(
+    pub(crate) fn new(
+        cipher: Option<Arc<crate::crypto::Cipher>>,
         repo: MetadataRepository,
         storage: Arc<dyn PayloadTransport>,
         tracker: Arc<LifecycleController>,
@@ -153,11 +155,13 @@ impl CoordinatorServices {
         config: &CoordinatorConfig,
     ) -> Result<Self, CoordinatorError> {
         let max_payload_bytes = chunk_size.as_byte_count().as_u64().saturating_add(4096);
-        let remote_client = RemoteNodeClient::new(
+        let remote_client = RemoteNodeClient::configured(
+            config.node_ca_file.as_deref(),
             Duration::from_secs(config.remote_request_timeout_secs),
             max_payload_bytes,
         )?;
         Ok(Self {
+            cipher,
             enrollment: Arc::new(Semaphore::new(1)),
             credentials: config.state_dir.join("credentials"),
             repo,
@@ -402,9 +406,8 @@ impl CoordinatorServices {
             let Some(frame_res) = frame_opt else {
                 break;
             };
-            let frame = frame_res.map_err(|e| {
-                CoordinatorError::InvalidInput(format!("request stream error: {e}"))
-            })?;
+            let frame = frame_res
+                .map_err(|_| CoordinatorError::InvalidInput("request stream error".into()))?;
             if frame.is_empty() {
                 // Empty frames do not constitute meaningful progress and must not reset the idle timer.
                 continue;
@@ -558,7 +561,30 @@ impl CoordinatorServices {
                     ..
                 } => {
                     if self.storage_mode == StorageMode::RemoteCluster {
-                        let encoded = Bytes::from(encode_dev_payload(&plaintext));
+                        let encoded = if let Some(cipher) = &self.cipher {
+                            // Reuse the authenticated original nonce, ciphertext and tag.
+                            let bytes = self
+                                .storage
+                                .get_verified_payload(generation_id, payload_length, payload_digest)
+                                .await?;
+                            let original = cipher.open(
+                                crate::crypto::Context {
+                                    chunk: chunk_id,
+                                    generation: generation_id,
+                                    digest: plaintext_digest,
+                                    len: plaintext_len.as_u64(),
+                                },
+                                &bytes,
+                            )?;
+                            if original.as_slice() != plaintext {
+                                return Err(CoordinatorError::IntegrityFailure(
+                                    "canonical plaintext mismatch".into(),
+                                ));
+                            }
+                            bytes
+                        } else {
+                            Bytes::from(encode_dev_payload(&plaintext))
+                        };
                         if encoded.len() as u64 != payload_length.as_u64()
                             || hash_payload(&encoded) != payload_digest
                         {
@@ -589,7 +615,18 @@ impl CoordinatorServices {
                     self.check_fault(CoordinatorFaultPoint::AfterClaimPersist)?;
                     self.check_fault(CoordinatorFaultPoint::BeforePayloadPublish)?;
 
-                    let encoded = encode_dev_payload(&plaintext);
+                    let encoded = match &self.cipher {
+                        Some(cipher) => cipher.seal(
+                            crate::crypto::Context {
+                                chunk: chunk_id,
+                                generation: generation_id,
+                                digest: plaintext_digest,
+                                len: plaintext_len.as_u64(),
+                            },
+                            &plaintext,
+                        )?,
+                        None => encode_dev_payload(&plaintext),
+                    };
                     let payload_len = ByteCount::new(encoded.len() as u64);
                     let payload_digest = hash_payload(&encoded);
 
@@ -800,7 +837,7 @@ impl CoordinatorServices {
                 Err(e) => return Err(e),
             };
 
-            let plaintext = match decode_dev_payload(&raw) {
+            let decoded = match decode(self.cipher.as_deref(), &chunk, &raw) {
                 Ok(pt) => pt,
                 Err(_) => {
                     return Ok(VerifyFileResponse {
@@ -814,6 +851,7 @@ impl CoordinatorServices {
                 }
             };
 
+            let plaintext = decoded.as_slice();
             if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
                 || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
             {
@@ -834,7 +872,7 @@ impl CoordinatorServices {
         if verified_chunks != total_chunks {
             let status = if checks.unknown + checks.unreachable > 0 {
                 VerificationStatus::Unavailable
-            } else if checks.corrupt > 0 {
+            } else if checks.corrupt + checks.authentication_failed > 0 {
                 VerificationStatus::Corrupted
             } else {
                 VerificationStatus::Missing
@@ -901,6 +939,7 @@ impl CoordinatorServices {
             ));
         }
 
+        let cipher = self.cipher.clone();
         let stream = futures_util::stream::try_unfold(
             (
                 chunks.into_iter(),
@@ -910,47 +949,51 @@ impl CoordinatorServices {
                 Some((permit, op_guard)),
                 false,
             ),
-            move |(mut iter, storage, mut hasher, mut sent, guards, done)| async move {
-                if done {
-                    drop(guards);
-                    return Ok(None);
-                }
-
-                if let Some(chunk) = iter.next() {
-                    let raw = storage
-                        .get_verified_payload(
-                            chunk.generation_id,
-                            chunk.payload_length,
-                            chunk.payload_digest,
-                        )
-                        .await?;
-                    let plaintext = decode_dev_payload(&raw)?;
-                    if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
-                        || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
-                    {
-                        return Err(CoordinatorError::IntegrityFailure(
-                            "chunk plaintext verification failed during download".to_owned(),
-                        ));
+            move |(mut iter, storage, mut hasher, mut sent, guards, done)| {
+                let cipher = cipher.clone();
+                async move {
+                    if done {
+                        drop(guards);
+                        return Ok(None);
                     }
 
-                    hasher.update(plaintext);
-                    sent = sent.checked_add(chunk.plaintext_length)?;
-                    // A Content-Length consumer need not poll again after the
-                    // last frame. Withhold it until the whole file is verified.
-                    let last = iter.len() == 0;
-                    if last
-                        && (sent != expected_size
-                            || std::mem::take(&mut hasher).finalize() != expected_digest)
-                    {
-                        return Err(CoordinatorError::IntegrityFailure(
-                            "reconstructed file size or digest mismatch".into(),
-                        ));
+                    if let Some(chunk) = iter.next() {
+                        let raw = storage
+                            .get_verified_payload(
+                                chunk.generation_id,
+                                chunk.payload_length,
+                                chunk.payload_digest,
+                            )
+                            .await?;
+                        let decoded = decode(cipher.as_deref(), &chunk, &raw)?;
+                        let plaintext = decoded.as_slice();
+                        if ByteCount::new(plaintext.len() as u64) != chunk.plaintext_length
+                            || hash_plaintext_chunk(plaintext) != chunk.plaintext_digest
+                        {
+                            return Err(CoordinatorError::IntegrityFailure(
+                                "chunk plaintext verification failed during download".to_owned(),
+                            ));
+                        }
+
+                        hasher.update(plaintext);
+                        sent = sent.checked_add(chunk.plaintext_length)?;
+                        // A Content-Length consumer need not poll again after the
+                        // last frame. Withhold it until the whole file is verified.
+                        let last = iter.len() == 0;
+                        if last
+                            && (sent != expected_size
+                                || std::mem::take(&mut hasher).finalize() != expected_digest)
+                        {
+                            return Err(CoordinatorError::IntegrityFailure(
+                                "reconstructed file size or digest mismatch".into(),
+                            ));
+                        }
+                        let bytes = Bytes::copy_from_slice(plaintext);
+                        Ok(Some((bytes, (iter, storage, hasher, sent, guards, last))))
+                    } else {
+                        drop(guards);
+                        Ok(None)
                     }
-                    let bytes = Bytes::copy_from_slice(plaintext);
-                    Ok(Some((bytes, (iter, storage, hasher, sent, guards, last))))
-                } else {
-                    drop(guards);
-                    Ok(None)
                 }
             },
         );
@@ -998,7 +1041,9 @@ impl CoordinatorServices {
                 "display_name must be between 1 and 128 characters".to_owned(),
             ));
         }
-        let endpoint = validate_node_endpoint(&req.endpoint_url, self.allow_docker_node_endpoints)?;
+        let endpoint = self
+            .remote_client
+            .endpoint(&req.endpoint_url, self.allow_docker_node_endpoints)?;
         let allowed = self.credentials.join(req.expected_node_id.to_string());
         if std::path::Path::new(&req.outbound_credential_ref) != allowed {
             return Err(CoordinatorError::InvalidInput(
@@ -1013,7 +1058,11 @@ impl CoordinatorServices {
         self.repo
             .ensure_unregistered(req.expected_node_id, &endpoint)
             .await?;
-        let token = crate::cluster::read_credential(req.outbound_credential_ref.clone()).await?;
+        let token = crate::cluster::read_credential(
+            req.outbound_credential_ref.clone(),
+            self.cipher.is_some(),
+        )
+        .await?;
 
         let ident = self.remote_client.get_identity(&endpoint, &token).await?;
         if ident.node_id != req.expected_node_id {
@@ -1094,14 +1143,16 @@ impl CoordinatorServices {
                     return Ok(());
                 }
                 let observation = async {
-                    let endpoint =
-                        validate_node_endpoint(&endpoint, self.allow_docker_node_endpoints)?;
+                    let endpoint = self
+                        .remote_client
+                        .endpoint(&endpoint, self.allow_docker_node_endpoints)?;
                     if self.credentials.join(id.to_string()) != std::path::Path::new(&credential) {
                         return Err(CoordinatorError::InvalidInput(
                             "invalid node credential reference".into(),
                         ));
                     }
-                    let token = crate::cluster::read_credential(credential).await?;
+                    let token =
+                        crate::cluster::read_credential(credential, self.cipher.is_some()).await?;
                     let identity = self.remote_client.get_identity(&endpoint, &token).await?;
                     if identity.node_id != id {
                         return Err(CoordinatorError::Conflict("identity mismatch".into()));
@@ -1203,4 +1254,23 @@ fn validate_page_limit(limit: Option<u32>) -> Result<u32, CoordinatorError> {
         )));
     }
     Ok(l)
+}
+
+fn decode(
+    cipher: Option<&crate::crypto::Cipher>,
+    chunk: &crate::metadata::DownloadChunkRef,
+    raw: &[u8],
+) -> Result<zeroize::Zeroizing<Vec<u8>>, CoordinatorError> {
+    match cipher {
+        Some(key) => key.open(
+            crate::crypto::Context {
+                chunk: chunk.chunk_id,
+                generation: chunk.generation_id,
+                digest: chunk.plaintext_digest,
+                len: chunk.plaintext_length.as_u64(),
+            },
+            raw,
+        ),
+        None => Ok(zeroize::Zeroizing::new(decode_dev_payload(raw)?.to_vec())),
+    }
 }

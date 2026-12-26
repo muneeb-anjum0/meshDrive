@@ -185,6 +185,9 @@ pub struct ReplicaChecks {
     pub missing: u64,
     /// Payloads failing integrity checks.
     pub corrupt: u64,
+    /// Envelopes failing authenticated decoding.
+    #[serde(default)]
+    pub authentication_failed: u64,
     /// Failed connections and timeouts.
     pub unreachable: u64,
     /// Other inconclusive checks.

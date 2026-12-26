@@ -31,6 +31,8 @@ use crate::identity::NodeLifecycleController;
 /// Shared storage-node HTTP state.
 #[derive(Clone)]
 pub struct NodeAppState {
+    /// TLS-only opaque storage namespace.
+    pub secure: bool,
     /// Persistent node identity.
     pub node_id: NodeId,
     /// Human-readable node name.
@@ -110,9 +112,11 @@ async fn require_node_auth_and_ready(
         return NodeError::ServiceUnavailable("storage node is not ready".to_owned())
             .into_response_with_id(&req_id);
     }
-    let auth_header = req
-        .headers()
-        .get(header::AUTHORIZATION)
+    let auth_header = req.headers().get_all(header::AUTHORIZATION);
+    let mut headers = auth_header.iter();
+    let auth_header = headers
+        .next()
+        .filter(|_| headers.next().is_none())
         .and_then(|v| v.to_str().ok());
     if let Err(err) = state.auth.verify_authorization_header(auth_header) {
         return err.into_response_with_id(&req_id);
@@ -158,7 +162,14 @@ async fn get_identity(State(state): State<NodeAppState>) -> Json<NodeIdentityRes
         node_id: state.node_id,
         node_name: state.node_name.clone(),
         protocol_version: CURRENT_PROTOCOL_VERSION.as_u16(),
-        supported_payload_formats: vec!["development_plaintext_v1".to_owned()],
+        supported_payload_formats: vec![
+            if state.secure {
+                "mdch_xchacha20poly1305_v1"
+            } else {
+                "development_plaintext_v1"
+            }
+            .to_owned(),
+        ],
     })
 }
 

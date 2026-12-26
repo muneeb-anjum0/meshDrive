@@ -41,6 +41,9 @@ pub struct NodeConfig {
     /// Explicit development-mode activation flag (required in Phase 4).
     #[serde(default)]
     pub development_mode: bool,
+    /// Service TLS identity. Required outside explicit plaintext development.
+    pub tls: Option<meshdrive_protocol::tls::Identity>,
+
     /// Allows binding to non-loopback container interfaces inside isolated Docker networks.
     #[serde(default)]
     pub allow_docker_network_bind: bool,
@@ -125,6 +128,7 @@ impl NodeConfig {
             storage_root,
             bind_addr: SocketAddr::from(([127, 0, 0, 1], 0)),
             development_mode: true,
+            tls: None,
             allow_docker_network_bind: false,
             node_name: default_node_name(),
             expected_node_id: None,
@@ -152,9 +156,12 @@ impl NodeConfig {
 
     /// Validates configuration invariants.
     pub fn validate(&self) -> Result<(), NodeError> {
-        if !self.development_mode {
+        if self.development_mode == self.tls.is_some()
+            || (!self.development_mode
+                && (self.credential_token.is_some() || self.credential_verifier_file.is_none()))
+        {
             return Err(NodeError::InvalidInput(
-                "Phase 4 stores unencrypted development payloads; `development_mode = true` must be enabled".to_owned(),
+                "inconsistent security mode, key or TLS configuration".into(),
             ));
         }
         if !self.allow_docker_network_bind && !self.bind_addr.ip().is_loopback() {

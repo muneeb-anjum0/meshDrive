@@ -1,6 +1,8 @@
 # Formal System Invariants
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Each generation has one immutable format. Secure replicas share the same authenticated envelope and must pass verification before reuse. See [secure operation](../security/secure-cluster.md).
 
 One active coordinator owns each state directory. Each generation has at most one placement per node. Every committed reference carries a fixed replication requirement. Only confirmed placements can be read. A health observation alone cannot prove payload integrity.
 

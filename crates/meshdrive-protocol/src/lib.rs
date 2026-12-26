@@ -18,3 +18,4 @@ pub use node::{
     PayloadVerificationResponse, PayloadVerifyRequest, PayloadWriteResponse,
 };
 pub use version::{CURRENT_PROTOCOL_VERSION, ProtocolVersion};
+pub mod tls;

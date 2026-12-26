@@ -1,8 +1,8 @@
 # Security Architecture & Threat Model
 
-## Phase 5 implementation
+## Phase 6 implementation
 
-Treat the coordinator administrator, local filesystem and isolated network as trusted. HTTP has no confidentiality. Use a unique token per node, private credential files, SHA-256 verifiers and constant-time comparison. Do not expose the development services to a LAN.
+Trust the coordinator, its host, metadata and private CA. Assume nodes may read, replay, modify or lose their stored bytes. Treat network traffic as hostile. Only explicit development clusters use HTTP. See [secure operation](../security/secure-cluster.md).
 
 See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 

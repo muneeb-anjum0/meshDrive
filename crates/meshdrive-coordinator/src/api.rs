@@ -90,9 +90,11 @@ async fn require_auth_and_ready(
             .into_response_with_id(&req_id);
     }
 
-    let auth_header = req
-        .headers()
-        .get(header::AUTHORIZATION)
+    let auth_header = req.headers().get_all(header::AUTHORIZATION);
+    let mut headers = auth_header.iter();
+    let auth_header = headers
+        .next()
+        .filter(|_| headers.next().is_none())
         .and_then(|v| v.to_str().ok());
     if let Err(err) = state.auth.verify_authorization_header(auth_header) {
         return err.into_response_with_id(&req_id);
@@ -112,8 +114,13 @@ async fn ready(State(state): State<AppState>) -> Response {
     let is_ready = state.ready.load(Ordering::Acquire);
     let body = ReadinessResponse {
         ready: is_ready,
-        development_mode: true,
-        payload_format: DEV_PAYLOAD_FORMAT.to_owned(),
+        development_mode: state.services.cipher.is_none(),
+        payload_format: if state.services.cipher.is_some() {
+            "mdch_xchacha20poly1305_v1"
+        } else {
+            DEV_PAYLOAD_FORMAT
+        }
+        .to_owned(),
         effective_replication_factor: state.services.default_rf(),
     };
     let status = if is_ready {

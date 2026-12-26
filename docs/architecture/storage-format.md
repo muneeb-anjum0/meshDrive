@@ -1,6 +1,6 @@
 # Storage Format & Canonical Chunk Encryption
 
-> **Status:** Phase 0 Architecture Specification (Pre-Implementation).
+The [Phase 6 wire contract](../security/secure-cluster.md) governs secure writes. The original design below uses the default 4 MiB size for examples.
 
 ## 1. Identity Hierarchy & Exact Representations
 
@@ -51,7 +51,7 @@ All multi-byte integers are **little-endian**.
 | `0` | `4` bytes | `magic` | ASCII `"MDCH"` (`0x4D, 0x44, 0x43, 0x48`) |
 | `4` | `2` bytes | `version` | `u16` = `1` |
 | `6` | `2` bytes | `algorithm_id` | `u16` = `1` (`XChaCha20-Poly1305`) |
-| `8` | `24` bytes | `nonce` | 192-bit CSPRNG nonce (`OsRng`) |
+| `8` | `24` bytes | `nonce` | 192-bit CSPRNG nonce (`getrandom::fill`) |
 | `32` | `4` bytes | `plaintext_len` | `u32` (must be `1..=max_chunk_size`) |
 | `36` | `N` bytes | `ciphertext` | Encrypted plaintext (`N = plaintext_len`) |
 | `36 + N` | `16` bytes | `tag` | Poly1305 authentication tag |
@@ -66,7 +66,7 @@ All multi-byte integers are **little-endian**.
 ## 3. Cryptographic & Key Management Rules
 
 - **Library:** `chacha20poly1305` (`XChaCha20Poly1305`) + `zeroize` for wrapping the 32-byte master key in memory.
-- **Nonce Safety:** Every new encryption operation (creating a new `ChunkGeneration`) MUST draw a fresh 24-byte nonce from `OsRng`. Copying an already-encrypted canonical envelope to another node for replication/repair reuses the existing envelope bytes and does **not** re-encrypt.
+- **Nonce Safety:** Every new encryption operation (creating a new `ChunkGeneration`) MUST draw a fresh 24-byte nonce from `getrandom::fill`. Copying an already-encrypted canonical envelope to another node for replication/repair reuses the existing envelope bytes and does **not** re-encrypt.
 - **Key Storage:** 256-bit master key stored outside the Git repo (e.g., `/etc/meshdrive/master.key` with `0600` permissions or injected via secret file in Docker). Never logged, never sent to nodes, never exposed in the Web UI.
 - **Security Honesty:**
   - The coordinator is trusted and processes plaintext.
@@ -79,7 +79,7 @@ All multi-byte integers are **little-endian**.
 
 Each storage node stores only opaque encrypted envelopes under `<storage_root>/`:
 - **Active chunks:** `<storage_root>/chunks/<first_2_hex_of_gen_id>/<generation_id>.mchk`
-- **Staging temp files:** `<storage_root>/tmp/<generation_id>.<request_id>.tmp` (same filesystem as `chunks/` so `hard_link` is atomic).
+- **Staging temp files:** `<storage_root>/tmp/ with a random tempfile name` (same filesystem as `chunks/` so `hard_link` is atomic).
 - **Atomic No-Replace Publication Protocol (Safe Rust):**
   1. Verify node quota allows `content_length` bytes.
   2. Stream body to `tmp/<generation_id>.<request_id>.tmp` while computing BLAKE3 (`PayloadDigest`) and enforcing `content_length`.
@@ -93,7 +93,7 @@ Each storage node stores only opaque encrypted envelopes under `<storage_root>/`
 
 ## 5. Phase 2 Development Payload Namespace (`MDDEV01\0`)
 
-Until Phase 6 introduces `XChaCha20-Poly1305` (`MDCH` v1), Phase 2 uses a strictly separate development namespace (`StorageNamespace::Development`):
+Explicit development mode retains a strictly separate development namespace (`StorageNamespace::Development`):
 - **Path:** `<storage_root>/payloads/<2-hex>/<generation_id>.devchunk`
 - **Binary Header:** `MDDEV01\0` (8 bytes) + `plaintext_len` (`u64` LE, 8 bytes) + raw plaintext bytes.
-- **Safety:** Production `MDCH` readers will reject `MDDEV01\0`, and development payloads are never suitable for sensitive user data. Phase 6 will replace `encode_dev_payload` / `decode_dev_payload` with `StorageNamespace::Production` (`chunks/*.mchk`) and `MDCH` v1 authenticated encryption.
+- **Safety:** Production `MDCH` readers reject `MDDEV01\0`, and development payloads are never suitable for sensitive user data. Secure remote mode uses `StorageNamespace::Production` (`chunks/*.mchk`) and `MDCH` v1 authenticated encryption.

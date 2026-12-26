@@ -75,6 +75,13 @@ pub struct CoordinatorConfig {
     /// Explicit development-mode activation flag (required in Phase 3 since payloads are unencrypted).
     #[serde(default)]
     pub development_mode: bool,
+    /// Service TLS identity. Required outside explicit plaintext development.
+    pub tls: Option<meshdrive_protocol::tls::Identity>,
+    /// Binary cluster key path, never a literal key.
+    pub master_key_file: Option<PathBuf>,
+    /// Explicit private CA for storage services.
+    pub node_ca_file: Option<PathBuf>,
+
     /// Fixed chunk size in bytes.
     #[serde(default = "default_chunk_size")]
     pub chunk_size_bytes: u64,
@@ -192,6 +199,9 @@ impl CoordinatorConfig {
             payload_dir,
             bind_addr: default_bind_addr(),
             development_mode: true,
+            tls: None,
+            master_key_file: None,
+            node_ca_file: None,
             chunk_size_bytes: DEFAULT_CHUNK_SIZE_BYTES,
             admin_token: None,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
@@ -236,9 +246,14 @@ impl CoordinatorConfig {
                 "local storage requires RF1".into(),
             ));
         }
-        if !self.development_mode {
+        if self.development_mode == self.tls.is_some()
+            || self.development_mode == self.master_key_file.is_some()
+            || self.development_mode == self.node_ca_file.is_some()
+            || (!self.development_mode
+                && (self.storage_mode != StorageMode::RemoteCluster || self.admin_token.is_some()))
+        {
             return Err(CoordinatorError::InvalidInput(
-                "Phase 3 stores unencrypted development payloads; `development_mode = true` must be explicitly enabled".to_owned(),
+                "inconsistent security mode, key or TLS configuration".into(),
             ));
         }
         if !self.allow_docker_network_bind && !self.bind_addr.ip().is_loopback() {

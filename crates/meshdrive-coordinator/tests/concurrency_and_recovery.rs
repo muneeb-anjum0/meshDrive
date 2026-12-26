@@ -94,7 +94,7 @@ async fn stale_creation_claim_cannot_activate_generation() {
     .unwrap();
 
     sqlx::query(
-        "INSERT INTO chunk_generations (generation_id, chunk_id, payload_format, state, created_at)
+        "INSERT INTO chunk_generations (generation_id, chunk_id, legacy_format, state, created_at)
          VALUES (?, ?, 'development_plaintext_v1', 'CREATING', ?)",
     )
     .bind(gid.to_string())

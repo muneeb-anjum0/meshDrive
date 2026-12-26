@@ -25,7 +25,7 @@ pub struct NodeRuntime {
     lifecycle: Arc<NodeLifecycleController>,
     router: Router,
     ready: Arc<AtomicBool>,
-    development_mode: bool,
+    tls: meshdrive_protocol::tls::Server,
     allow_docker_network_bind: bool,
     shutdown_grace_secs: u64,
 }
@@ -47,6 +47,8 @@ impl NodeRuntime {
     /// 6. Open `LocalPayloadStore` and reconcile `QuotaManager`
     pub async fn start(config: NodeConfig) -> Result<Self, NodeError> {
         config.validate()?;
+        let tls = meshdrive_protocol::tls::Server::load(config.tls.as_ref())
+            .map_err(|_| NodeError::InvalidInput("invalid TLS identity".into()))?;
         fs::create_dir_all(&config.state_dir).map_err(|e| {
             tracing::error!(error = %e, "failed to create node state_dir");
             NodeError::Internal("failed to create state directory".to_owned())
@@ -75,9 +77,29 @@ impl NodeRuntime {
             ));
         };
 
-        let store = Arc::new(LocalPayloadStore::open_development(
+        let opposite = if config.development_mode {
+            "chunks"
+        } else {
+            "payloads"
+        };
+        if config
+            .storage_root
+            .join(opposite)
+            .try_exists()
+            .map_err(|_| NodeError::Internal("cannot inspect storage namespace".into()))?
+        {
+            return Err(NodeError::InvalidInput(
+                "storage namespace belongs to a different security mode".into(),
+            ));
+        }
+        let store = Arc::new(LocalPayloadStore::open_with_namespace(
             &config.storage_root,
             ByteCount::new(config.max_payload_bytes),
+            if config.development_mode {
+                meshdrive_storage::StorageNamespace::Development
+            } else {
+                meshdrive_storage::StorageNamespace::Production
+            },
         )?);
         let quota = QuotaManager::open(
             node_id,
@@ -88,6 +110,7 @@ impl NodeRuntime {
 
         let ready = Arc::new(AtomicBool::new(true));
         let state = NodeAppState {
+            secure: !config.development_mode,
             node_id,
             node_name: config.node_name.clone(),
             auth,
@@ -111,7 +134,7 @@ impl NodeRuntime {
             lifecycle,
             router,
             ready,
-            development_mode: config.development_mode,
+            tls,
             allow_docker_network_bind: config.allow_docker_network_bind,
             shutdown_grace_secs: config.shutdown_grace_secs,
         })
@@ -135,7 +158,7 @@ impl NodeRuntime {
         addr: SocketAddr,
         shutdown_rx: oneshot::Receiver<()>,
     ) -> Result<(SocketAddr, tokio::task::JoinHandle<Result<(), NodeError>>), NodeError> {
-        if self.development_mode && !self.allow_docker_network_bind && !addr.ip().is_loopback() {
+        if !self.allow_docker_network_bind && !addr.ip().is_loopback() {
             return Err(NodeError::InvalidInput(
                 "node bind_addr must be loopback unless allow_docker_network_bind = true"
                     .to_owned(),
@@ -151,6 +174,7 @@ impl NodeRuntime {
             NodeError::Internal("failed to inspect bound address".to_owned())
         })?;
 
+        let listener = self.tls.listen(listener);
         let router = self.router.clone();
         let ready = Arc::clone(&self.ready);
         let lifecycle = Arc::clone(&self.lifecycle);

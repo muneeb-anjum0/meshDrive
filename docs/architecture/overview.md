@@ -1,16 +1,18 @@
 # System Architecture Overview
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+The coordinator alone holds the data key. Nodes receive opaque MDCH envelopes over TLS 1.3. See [secure operation](../security/secure-cluster.md).
 
 The coordinator proxies all bytes. Each node owns its locked storage root and a separate state directory. SQLite remains private to the coordinator.
 
 ```mermaid
 flowchart LR
-    Client -->|Bearer| Coordinator
+    Client -->|TLS and admin bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
-    Coordinator -->|Generation X| A[Node A]
-    Coordinator -->|Generation X| B[Node B]
-    Coordinator -->|Other chunks| C[Node C]
+    Coordinator -->|TLS and sealed generation X| A[Node A]
+    Coordinator -->|TLS and sealed generation X| B[Node B]
+    Coordinator -->|TLS and other sealed chunks| C[Node C]
 ```
 
 See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.

@@ -1,6 +1,8 @@
 # Download Pipeline
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+An invalid tag excludes that replica. The next recorded owner may still supply the chunk. See [secure operation](../security/secure-cluster.md).
 
 Read the ordered manifest through the selected PayloadTransport. Try fresh healthy owners first within each integrity tier, then other recorded owners. A failed attempt discards its complete buffer. Exhaustion ends the stream. Discard partial files even if the initial HTTP status indicated success.
 
@@ -10,8 +12,9 @@ flowchart TD
     Next -->|Yes| GET[Fetch a complete bounded response]
     GET --> Valid{Owner, length and digest valid?}
     Valid -->|No| Next
-    Valid -->|Yes| Decode[Decode and check plaintext]
-    Decode --> Last{Last chunk?}
+    Valid -->|Yes| Decode{AEAD and plaintext valid?}
+    Decode -->|No| Next
+    Decode -->|Yes| Last{Last chunk?}
     Last -->|No| Stream[Send verified chunk]
     Stream --> Next
     Last -->|Yes| Whole{File size and digest valid?}

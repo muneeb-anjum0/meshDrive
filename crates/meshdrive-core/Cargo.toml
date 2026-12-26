@@ -9,6 +9,7 @@ description = "Foundational domain types, invariants, configuration, and logging
 workspace = true
 
 [dependencies]
+zeroize.workspace = true
 blake3.workspace = true
 serde.workspace = true
 thiserror.workspace = true

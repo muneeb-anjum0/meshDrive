@@ -1,6 +1,8 @@
 # Failure Model & Matrix
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Invalid keys stop secure startup. TLS failure never retries over HTTP. Envelope authentication failures produce AEAD_FAILED observations. See [secure operation](../security/secure-cluster.md).
 
 Lost acknowledgments trigger same-generation verification. Unresolved placements remain uncertain. A single unavailable owner can prevent retrieval at RF1. At RF2 the other copy can serve a complete verified chunk.
 

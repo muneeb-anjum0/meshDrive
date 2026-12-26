@@ -24,12 +24,20 @@ pub fn validate_node_endpoint(
     raw_url: &str,
     allow_docker_hostnames: bool,
 ) -> Result<String, CoordinatorError> {
+    endpoint_for(raw_url, allow_docker_hostnames, false)
+}
+fn endpoint_for(
+    raw_url: &str,
+    allow_docker_hostnames: bool,
+    secure: bool,
+) -> Result<String, CoordinatorError> {
+    let scheme = if secure { "https" } else { "http" };
     let parsed = reqwest::Url::parse(raw_url.trim())
         .map_err(|_| CoordinatorError::InvalidInput("invalid node endpoint URL".to_owned()))?;
 
-    if parsed.scheme() != "http" {
+    if parsed.scheme() != scheme {
         return Err(CoordinatorError::InvalidInput(
-            "Phase 4 development node endpoints must use http://".to_owned(),
+            "endpoint scheme conflicts with security policy".to_owned(),
         ));
     }
     if !parsed.username().is_empty() || parsed.password().is_some() {
@@ -68,7 +76,7 @@ pub fn validate_node_endpoint(
         || port == 0
         || !raw_url
             .trim_end_matches('/')
-            .eq_ignore_ascii_case(&format!("http://{host}:{port}"))
+            .eq_ignore_ascii_case(&format!("{scheme}://{host}:{port}"))
         || raw_url.ends_with("//")
     {
         return Err(CoordinatorError::InvalidInput(
@@ -76,7 +84,7 @@ pub fn validate_node_endpoint(
         ));
     }
 
-    Ok(format!("http://{host}:{port}"))
+    Ok(format!("{scheme}://{host}:{port}"))
 }
 
 fn is_valid_docker_service_hostname(host: &str) -> bool {
@@ -96,6 +104,7 @@ pub fn load_outbound_credential(path: &str) -> Result<SecretString, CoordinatorE
 /// Reusable, redirect-disabled HTTP client for `/internal/v1/` storage-node calls.
 #[derive(Clone, Debug)]
 pub struct RemoteNodeClient {
+    secure: bool,
     client: reqwest::Client,
     max_payload_bytes: u64,
     pub(crate) owner: Option<NodeId>,
@@ -107,7 +116,28 @@ impl RemoteNodeClient {
         request_timeout: Duration,
         max_payload_bytes: u64,
     ) -> Result<Self, CoordinatorError> {
-        let client = reqwest::Client::builder()
+        Self::configured(None, request_timeout, max_payload_bytes)
+    }
+    pub(crate) fn endpoint(&self, url: &str, docker: bool) -> Result<String, CoordinatorError> {
+        endpoint_for(url, docker, self.secure)
+    }
+    pub(crate) fn configured(
+        ca: Option<&std::path::Path>,
+        request_timeout: Duration,
+        max_payload_bytes: u64,
+    ) -> Result<Self, CoordinatorError> {
+        let mut builder = reqwest::Client::builder();
+        if let Some(path) = ca {
+            let invalid = || CoordinatorError::InvalidInput("invalid node CA certificate".into());
+            let cert = reqwest::Certificate::from_pem(&std::fs::read(path).map_err(|_| invalid())?)
+                .map_err(|_| invalid())?;
+            builder = builder
+                .https_only(true)
+                .tls_built_in_root_certs(false)
+                .add_root_certificate(cert)
+                .min_tls_version(reqwest::tls::Version::TLS_1_3);
+        }
+        let client = builder
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(Duration::from_secs(5))
@@ -120,6 +150,7 @@ impl RemoteNodeClient {
                 )
             })?;
         Ok(Self {
+            secure: ca.is_some(),
             client,
             max_payload_bytes,
             owner: None,
@@ -199,13 +230,15 @@ impl RemoteNodeClient {
                 body.protocol_version
             )));
         }
-        if !body
-            .supported_payload_formats
-            .iter()
-            .any(|fmt| fmt == "development_plaintext_v1")
-        {
+        if !body.supported_payload_formats.iter().any(|fmt| {
+            fmt == if self.secure {
+                "mdch_xchacha20poly1305_v1"
+            } else {
+                "development_plaintext_v1"
+            }
+        }) {
             return Err(CoordinatorError::Conflict(
-                "node does not support development payloads".into(),
+                "node does not support configured payload format".into(),
             ));
         }
         Ok(body)
@@ -583,6 +616,7 @@ async fn bounded_json<T: serde::de::DeserializeOwned>(
 
 #[derive(Debug)]
 pub(crate) struct RemoteAdapter {
+    pub cipher: Option<std::sync::Arc<crate::crypto::Cipher>>,
     pub stripes: Vec<tokio::sync::Mutex<()>>,
     pub permits: tokio::sync::Semaphore,
     pub stale_secs: u64,
@@ -592,8 +626,17 @@ pub(crate) struct RemoteAdapter {
     pub credentials: std::path::PathBuf,
 }
 
-pub(crate) async fn read_credential(path: String) -> Result<SecretString, CoordinatorError> {
-    tokio::task::spawn_blocking(move || load_outbound_credential(&path))
-        .await
-        .map_err(|_| CoordinatorError::Internal("credential worker failed".into()))?
+pub(crate) async fn read_credential(
+    path: String,
+    secure: bool,
+) -> Result<SecretString, CoordinatorError> {
+    tokio::task::spawn_blocking(move || {
+        let token = load_outbound_credential(&path)?;
+        if secure {
+            crate::auth::validate_secure_token(&token)?;
+        }
+        Ok(token)
+    })
+    .await
+    .map_err(|_| CoordinatorError::Internal("credential worker failed".into()))?
 }

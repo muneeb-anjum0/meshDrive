@@ -10,6 +10,23 @@ use tokio::sync::oneshot;
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("init-key")) {
+        return match env::args_os().nth(2) {
+            Some(path) if env::args_os().len() == 3 => {
+                match meshdrive_coordinator::crypto::provision(std::path::Path::new(&path)) {
+                    Ok(()) => ExitCode::SUCCESS,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            _ => {
+                eprintln!("usage: meshdrive-coordinator init-key PATH");
+                ExitCode::from(2)
+            }
+        };
+    }
     let config_path = env::args()
         .nth(1)
         .or_else(|| env::var("MESHDRIVE_COORDINATOR_CONFIG").ok());

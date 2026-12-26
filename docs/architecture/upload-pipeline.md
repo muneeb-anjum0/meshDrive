@@ -1,17 +1,22 @@
 # Upload Pipeline & Concurrent Deduplication
 
-## Phase 5 implementation
+## Phase 6 implementation
 
-New generations require WRITING before PUT and CONFIRMED before activation. Deduplicated generations require remote verification. Extension requires at least one verified source and a matching incoming envelope. A failed node request cannot select a local fallback.
+Secure writes seal a new generation once. Extension authenticates and copies the existing bytes. See [secure operation](../security/secure-cluster.md).
+
+New generations require WRITING before PUT and CONFIRMED before activation. Deduplicated generations require remote verification. Extension requires at least one verified source and matching incoming plaintext. A failed node request cannot select a local fallback.
 
 ```mermaid
 sequenceDiagram
     Client->>Coordinator: Stream file with optional RF
     loop Each chunk
         Coordinator->>SQLite: Resolve digest or claim generation
+        opt New generation
+            Coordinator->>Coordinator: Seal once with fresh nonce
+        end
         opt Active generation
             Coordinator->>Nodes: GET recorded copies until sufficient
-            Coordinator->>SQLite: Record independent checks
+            Coordinator->>SQLite: Record checks after AEAD and content verification
         end
         opt Additional copies needed
             Coordinator->>SQLite: Reserve distinct destinations atomically

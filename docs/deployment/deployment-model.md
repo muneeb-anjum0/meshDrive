@@ -1,6 +1,8 @@
 # Deployment Architecture
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Secure bootstrap requires OpenSSL 3. Follow the private CA, backup and key permissions guide below before using the generated directory. See [secure operation](../security/secure-cluster.md).
 
 The generated coordinator sets `default_replication_factor = 2`. The nodes share the `same-host` failure domain. Use `--rf1` only to exercise single-copy development.
 

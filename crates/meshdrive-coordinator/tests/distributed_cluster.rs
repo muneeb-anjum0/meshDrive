@@ -827,7 +827,15 @@ async fn enroll(rt: &CoordinatorRuntime, n: &TestNode, name: &str) {
         .enroll_node(EnrollNodeRequest {
             expected_node_id: n.node_id,
             display_name: name.into(),
-            endpoint_url: format!("http://{}", n.addr),
+            endpoint_url: format!(
+                "{}://{}",
+                if n.cfg.development_mode {
+                    "http"
+                } else {
+                    "https"
+                },
+                n.addr
+            ),
             outbound_credential_ref: n.token_path.to_string_lossy().into_owned(),
             failure_domain: Some("host".into()),
         })
@@ -1358,6 +1366,13 @@ async fn cancel_after_both_receipts_before_manifest_commit() {
 
 #[tokio::test]
 async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
+    proxy_publication(false).await;
+}
+#[tokio::test]
+async fn encrypted_lost_receipt_and_cancelled_publication() {
+    proxy_publication(true).await;
+}
+async fn proxy_publication(secure: bool) {
     use axum::{
         Router,
         body::Bytes,
@@ -1369,17 +1384,42 @@ async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
         atomic::{AtomicUsize, Ordering},
     };
     let dir = TempDir::new().unwrap();
-    let mut cfg = coord_remote_config(&dir);
+    let mut cfg = if secure {
+        secure_config(&dir)
+    } else {
+        coord_remote_config(&dir)
+    };
     cfg.default_replication_factor = None;
+    let proxy_tls = meshdrive_protocol::tls::Server::load(cfg.tls.as_ref()).unwrap();
+    let scheme = if secure { "https" } else { "http" };
+    let mut client = reqwest::Client::builder().no_proxy();
+    if secure {
+        client = client.tls_built_in_root_certs(false).add_root_certificate(
+            reqwest::Certificate::from_pem(&fs::read(dir.path().join("ca.pem")).unwrap()).unwrap(),
+        );
+    }
+    let client = client.build().unwrap();
     let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
-    let a = spawn_node(&dir, "a", "a-secret").await;
-    let b = spawn_node(&dir, "b", "b-secret").await;
+    let node = async |name: &str| {
+        if secure {
+            secure_node(
+                &dir,
+                name,
+                issue(&dir, name, "IP:127.0.0.1", "serverAuth", "2"),
+            )
+            .await
+        } else {
+            spawn_node(&dir, name, &format!("{name}-secret")).await
+        }
+    };
+    let a = node("a").await;
+    let b = node("b").await;
     enroll(&rt, &a, "a").await;
     enroll(&rt, &b, "b").await;
     let pool = rt.repo().pool();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     sqlx::query("UPDATE storage_nodes SET endpoint_url=? WHERE node_id=?")
-        .bind(format!("http://{}", listener.local_addr().unwrap()))
+        .bind(format!("{scheme}://{}", listener.local_addr().unwrap()))
         .bind(a.node_id.to_string())
         .execute(pool)
         .await
@@ -1392,13 +1432,11 @@ async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
     let router = Router::new().fallback(
         move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
             let signal = signal.clone();
+            let client = client.clone();
             let n = fault.load(Ordering::SeqCst);
             async move {
-                let response = reqwest::Client::builder()
-                    .no_proxy()
-                    .build()
-                    .unwrap()
-                    .request(method.clone(), format!("http://{upstream}{uri}"))
+                let response = client
+                    .request(method.clone(), format!("{scheme}://{upstream}{uri}"))
                     .headers(headers)
                     .body(body)
                     .send()
@@ -1428,7 +1466,11 @@ async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
             }
         },
     );
-    let proxy = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let proxy = tokio::spawn(async move {
+        axum::serve(proxy_tls.listen(listener), router)
+            .await
+            .unwrap()
+    });
     let svc = rt.services();
     let id = svc
         .ingest_upload("lost", None, None, None, body5(b"first"))
@@ -1486,4 +1528,401 @@ async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
     );
     assert_eq!(read5(&rt, id).await.unwrap(), b"first");
     proxy.abort();
+}
+
+fn openssl(dir: &TempDir, args: &[&str]) {
+    let output = std::process::Command::new("openssl")
+        .current_dir(dir.path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "certificate fixture failed");
+}
+fn issue(
+    dir: &TempDir,
+    name: &str,
+    san: &str,
+    eku: &str,
+    days: &str,
+) -> meshdrive_protocol::tls::Identity {
+    let key = format!("{name}.key");
+    let cert = format!("{name}.pem");
+    openssl(
+        dir,
+        &[
+            "req",
+            "-new",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-noenc",
+            "-keyout",
+            &key,
+            "-out",
+            "req.csr",
+            "-subj",
+            "/CN=fixture",
+        ],
+    );
+    fs::write(dir.path().join("ext"),format!("subjectAltName={san}\nextendedKeyUsage={eku}\nbasicConstraints=critical,CA:FALSE\nauthorityKeyIdentifier=keyid:always\n")).unwrap();
+    if days == "-1" {
+        // Explicit historical validity dates also work on OpenSSL 3.
+        fs::write(dir.path().join("index"), "").unwrap();
+        fs::write(dir.path().join("serial"), "10\n").unwrap();
+        fs::write(dir.path().join("issuer.conf"),"[ca]\ndefault_ca=local\n[local]\ncertificate=ca.pem\nprivate_key=ca.key\nnew_certs_dir=.\ndatabase=index\nserial=serial\ndefault_md=sha256\npolicy=policy\n[policy]\ncommonName=supplied\n").unwrap();
+        openssl(
+            dir,
+            &[
+                "ca",
+                "-batch",
+                "-notext",
+                "-config",
+                "issuer.conf",
+                "-startdate",
+                "200101000000Z",
+                "-enddate",
+                "200102000000Z",
+                "-in",
+                "req.csr",
+                "-extfile",
+                "ext",
+                "-out",
+                &cert,
+            ],
+        );
+    } else {
+        openssl(
+            dir,
+            &[
+                "x509", "-req", "-in", "req.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-days",
+                days, "-extfile", "ext", "-out", &cert,
+            ],
+        );
+    }
+    meshdrive_protocol::tls::Identity {
+        certificate: dir.path().join(cert),
+        private_key: dir.path().join(key),
+    }
+}
+fn secure_config(dir: &TempDir) -> CoordinatorConfig {
+    openssl(
+        dir,
+        &[
+            "req",
+            "-x509",
+            "-newkey",
+            "ec",
+            "-pkeyopt",
+            "ec_paramgen_curve:P-256",
+            "-noenc",
+            "-keyout",
+            "ca.key",
+            "-out",
+            "ca.pem",
+            "-days",
+            "3",
+            "-subj",
+            "/CN=fixture-root",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "subjectKeyIdentifier=hash",
+        ],
+    );
+    let mut cfg = coord_remote_config(dir);
+    cfg.development_mode = false;
+    cfg.default_replication_factor = None;
+    cfg.tls = Some(issue(dir, "coordinator", "IP:127.0.0.1", "serverAuth", "2"));
+    cfg.admin_token = None;
+    cfg.master_key_file = Some(dir.path().join("master.key"));
+    meshdrive_coordinator::crypto::provision(cfg.master_key_file.as_ref().unwrap()).unwrap();
+    cfg.node_ca_file = Some(dir.path().join("ca.pem"));
+    cfg.remote_request_timeout_secs = 1;
+    cfg
+}
+
+async fn secure_node(
+    dir: &TempDir,
+    name: &str,
+    identity: meshdrive_protocol::tls::Identity,
+) -> TestNode {
+    let mut cfg = NodeConfig::development_defaults(
+        dir.path().join(format!("{name}-state")),
+        dir.path().join(format!("{name}-root")),
+    );
+    cfg.development_mode = false;
+    cfg.node_name = name.to_owned();
+    cfg.tls = Some(identity);
+    let node_id = meshdrive_core::NodeId::new();
+    cfg.expected_node_id = Some(node_id);
+    let token_path = dir
+        .path()
+        .join("coord-state/credentials")
+        .join(node_id.to_string());
+    let verifier = dir.path().join(format!("{name}.verifier"));
+    meshdrive_node::auth::provision_node_credential_files(&token_path, &verifier).unwrap();
+    cfg.credential_verifier_file = Some(verifier);
+    let (tx, rx) = oneshot::channel();
+    let (addr, handle) = NodeRuntime::start(cfg.clone())
+        .await
+        .unwrap()
+        .serve_until("127.0.0.1:0".parse().unwrap(), rx)
+        .await
+        .unwrap();
+    TestNode {
+        node_id,
+        addr,
+        token_path,
+        cfg,
+        shutdown_tx: Some(tx),
+        handle: Some(handle),
+    }
+}
+fn enrollment(n: &TestNode) -> EnrollNodeRequest {
+    EnrollNodeRequest {
+        expected_node_id: n.node_id,
+        display_name: n.cfg.node_name.clone(),
+        endpoint_url: format!("https://{}", n.addr),
+        outbound_credential_ref: n.token_path.to_string_lossy().into_owned(),
+        failure_domain: None,
+    }
+}
+#[tokio::test]
+async fn secure_tls_certificate_policy_and_handshake_limits() {
+    let dir = TempDir::new().unwrap();
+    let cfg = secure_config(&dir);
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
+    for (name, san, purpose, days) in [
+        ("wrong", "DNS:elsewhere.invalid", "serverAuth", "2"),
+        ("client", "IP:127.0.0.1", "clientAuth", "2"),
+        ("expired", "IP:127.0.0.1", "serverAuth", "-1"),
+    ] {
+        let n = secure_node(&dir, name, issue(&dir, name, san, purpose, days)).await;
+        assert!(
+            rt.services().enroll_node(enrollment(&n)).await.is_err(),
+            "{name}"
+        );
+    }
+    let foreign = TempDir::new().unwrap();
+    let _ = secure_config(&foreign);
+    let foreign_node = secure_node(
+        &dir,
+        "foreign",
+        issue(&foreign, "foreign", "IP:127.0.0.1", "serverAuth", "2"),
+    )
+    .await;
+    assert!(
+        rt.services()
+            .enroll_node(enrollment(&foreign_node))
+            .await
+            .is_err()
+    );
+    let n = secure_node(
+        &dir,
+        "valid",
+        issue(&dir, "valid", "IP:127.0.0.1", "serverAuth", "2"),
+    )
+    .await;
+    let mut req = enrollment(&n);
+    req.endpoint_url = format!("http://{}", n.addr);
+    assert!(matches!(
+        rt.services().enroll_node(req).await,
+        Err(CoordinatorError::InvalidInput(_))
+    ));
+    let slow = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut stalled = enrollment(&n);
+    stalled.endpoint_url = format!("https://{}", slow.local_addr().unwrap());
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(4),
+            rt.services().enroll_node(stalled)
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    let mut redirect = enrollment(&n);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    redirect.endpoint_url = format!("https://{}", listener.local_addr().unwrap());
+    let location = format!("https://{}/internal/v1/identity", n.addr);
+    let trap = axum::Router::new()
+        .fallback(move || async move { axum::response::Redirect::temporary(&location) });
+    let tls = meshdrive_protocol::tls::Server::load(cfg.tls.as_ref()).unwrap();
+    let task = tokio::spawn(async move { axum::serve(tls.listen(listener), trap).await.unwrap() });
+    assert!(rt.services().enroll_node(redirect).await.is_err());
+    task.abort();
+    let saved = fs::read(&n.token_path).unwrap();
+    fs::write(
+        &n.token_path,
+        b"0000000000000000000000000000000000000000000000000000000000000000",
+    )
+    .unwrap();
+    assert!(rt.services().enroll_node(enrollment(&n)).await.is_err());
+    fs::write(&n.token_path, saved).unwrap();
+    let mut switched = enrollment(&n);
+    switched.expected_node_id = meshdrive_core::NodeId::new();
+    let token = dir
+        .path()
+        .join("coord-state/credentials")
+        .join(switched.expected_node_id.to_string());
+    fs::copy(&n.token_path, &token).unwrap();
+    switched.outbound_credential_ref = token.to_string_lossy().into_owned();
+    assert!(rt.services().enroll_node(switched).await.is_err());
+    assert_eq!(
+        rt.services().cluster_summary().await.unwrap().total_nodes,
+        0
+    );
+    rt.services().enroll_node(enrollment(&n)).await.unwrap();
+}
+
+#[tokio::test]
+async fn encrypted_outer_digest_cannot_replace_aead_or_enable_plaintext() {
+    let dir = TempDir::new().unwrap();
+    let cfg = secure_config(&dir);
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
+    let svc = rt.services();
+    let mut roots = vec![];
+    let mut nodes = vec![];
+    for name in ["a", "b"] {
+        let n = secure_node(
+            &dir,
+            name,
+            issue(&dir, name, "IP:127.0.0.1", "serverAuth", "2"),
+        )
+        .await;
+        svc.enroll_node(enrollment(&n)).await.unwrap();
+        roots.push(n.cfg.storage_root.clone());
+        nodes.push(n);
+    }
+    let pool = rt.repo().pool();
+    sqlx::query("UPDATE node_health SET allocatable_bytes=56")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(
+        svc.ingest_upload("too-big", None, None, None, body5(b"12345"))
+            .await
+            .is_err()
+    );
+    svc.poll_nodes_once().await.unwrap();
+    let id = svc
+        .ingest_upload("file", None, None, None, body5(b"first"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    let other = svc
+        .ingest_upload("other", None, None, None, body5(b"other"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    let generation = rt.repo().get_committed_file_chunks(id).await.unwrap().1[0].generation_id;
+    let second = rt.repo().get_committed_file_chunks(other).await.unwrap().1[0].generation_id;
+    let path = |root: &PathBuf, g: meshdrive_core::ChunkGenerationId| {
+        root.join("chunks")
+            .join(&g.to_string()[..2])
+            .join(format!("{g}.mchk"))
+    };
+    let raw = fs::read(path(&roots[0], generation)).unwrap();
+    assert_eq!(raw.len(), 57);
+    assert_eq!(read5(&rt, id).await.unwrap(), b"first");
+    assert!(
+        sqlx::query("UPDATE chunk_replicas SET expected_payload_digest='invalid'")
+            .execute(pool)
+            .await
+            .is_err()
+    );
+    // Isolated fixture only. Simulate a forged trusted descriptor, so the
+    // physical digest check succeeds and the cryptographic boundary is tested.
+    sqlx::query("DROP TRIGGER immutable_descriptor")
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut cases = Vec::new();
+    for i in [0, 4, 6, 8, 32, 36, 56] {
+        let mut tampered = raw.clone();
+        tampered[i] ^= 1;
+        cases.push(tampered);
+    }
+    cases.push(fs::read(path(&roots[0], second)).unwrap());
+    let mut legacy = meshdrive_storage::encode_dev_payload(b"first");
+    legacy.resize(57, 0);
+    cases.push(legacy);
+    for bytes in cases {
+        for root in &roots {
+            fs::write(path(root, generation), &bytes).unwrap();
+        }
+        let digest = meshdrive_core::hash_payload(&bytes).to_string();
+        for statement in [
+            "UPDATE chunk_generations SET payload_digest=? WHERE generation_id=?",
+            "UPDATE chunk_replicas SET expected_payload_digest=? WHERE generation_id=?",
+        ] {
+            sqlx::query(statement)
+                .bind(&digest)
+                .bind(generation.to_string())
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        assert!(read5(&rt, id).await.is_err());
+        assert_eq!(
+            svc.verify_file(id)
+                .await
+                .unwrap()
+                .replicas
+                .authentication_failed,
+            2
+        );
+        assert_eq!(svc.cluster_summary().await.unwrap().replication.corrupt, 2);
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM chunk_replicas WHERE generation_id=? AND observation='AEAD_FAILED'").bind(generation.to_string()).fetch_one(pool).await.unwrap(),2);
+        assert!(
+            svc.ingest_upload("reuse", None, None, None, body5(b"first"))
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(read5(&rt, other).await.unwrap(), b"other");
+    drop(rt);
+    let legacy = coord_remote_config(&dir);
+    assert!(CoordinatorRuntime::start(legacy, true).await.is_err());
+}
+
+#[tokio::test]
+async fn secure_start_rejects_short_admin_credentials() {
+    let dir = TempDir::new().unwrap();
+    let cfg = secure_config(&dir);
+    fs::create_dir_all(&cfg.state_dir).unwrap();
+    let path = cfg.state_dir.join("admin.token");
+    fs::write(&path, b"0123456789abcdef0123456789abcdef").unwrap();
+    fs::set_permissions(
+        &path,
+        <fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o600),
+    )
+    .unwrap();
+    assert!(CoordinatorRuntime::start(cfg, true).await.is_err());
+}
+
+#[tokio::test]
+async fn plaintext_cluster_refuses_secure_reinterpretation_and_remains_readable() {
+    let dir = TempDir::new().unwrap();
+    let secure = secure_config(&dir);
+    let legacy = coord_remote_config(&dir);
+    let rt = CoordinatorRuntime::start(legacy.clone(), true)
+        .await
+        .unwrap();
+    let n = spawn_node(&dir, "legacy", "legacy-test").await;
+    enroll(&rt, &n, "legacy").await;
+    let id = rt
+        .services()
+        .ingest_with_rf(Some(1), "old", None, None, None, body5(b"legacy"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    drop(rt);
+    assert!(CoordinatorRuntime::start(secure, true).await.is_err());
+    let restored = CoordinatorRuntime::start(legacy, true).await.unwrap();
+    assert_eq!(read5(&restored, id).await.unwrap(), b"legacy");
 }

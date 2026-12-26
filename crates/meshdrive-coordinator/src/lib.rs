@@ -19,4 +19,5 @@ pub use config::CoordinatorConfig;
 pub use error::CoordinatorError;
 pub use startup::CoordinatorRuntime;
 
+pub mod crypto;
 pub mod replication;

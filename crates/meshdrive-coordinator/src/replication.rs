@@ -1,6 +1,6 @@
 //! Generation-scoped replica admission, publication and authenticated retrieval.
 use crate::{
-    cluster::{RemoteAdapter, RemoteNodeClient, read_credential, validate_node_endpoint},
+    cluster::{RemoteAdapter, RemoteNodeClient, read_credential},
     error::CoordinatorError as Error,
     metadata::MetadataRepository,
     storage::{PayloadTransport, TransportFuture},
@@ -186,8 +186,8 @@ impl RemoteAdapter {
         }
         let mut client = self.client.clone();
         client.owner = Some(node);
-        let url = validate_node_endpoint(&endpoint, self.allow_docker)?;
-        let token = read_credential(path).await?;
+        let url = self.client.endpoint(&endpoint, self.allow_docker)?;
+        let token = read_credential(path, self.cipher.is_some()).await?;
         Ok((client, url, token))
     }
     async fn publish(&self, a: Attempt, data: Bytes) -> Result<bool, Error> {
@@ -210,7 +210,7 @@ impl RemoteAdapter {
     async fn owners(&self, p: Payload) -> Result<Vec<NodeId>, Error> {
         let rows=sqlx::query_scalar::<_,String>("SELECT r.node_id FROM durable_replicas r JOIN node_health h USING(node_id)
  WHERE r.generation_id=? AND r.expected_payload_length=? AND r.expected_payload_digest=?
- ORDER BY (r.observation IN ('MISSING','CORRUPT')), (h.observed_health='HEALTHY' AND julianday(h.observed_at)>=julianday('now')-?/86400.0) DESC, (r.observation='VALID') DESC,r.node_id LIMIT ?")
+ ORDER BY (r.observation IN ('MISSING','CORRUPT','AEAD_FAILED')), (h.observed_health='HEALTHY' AND julianday(h.observed_at)>=julianday('now')-?/86400.0) DESC, (r.observation='VALID') DESC,r.node_id LIMIT ?")
  .bind(p.id.to_string()).bind(p.len.to_sqlite_i64()?).bind(p.digest.to_string()).bind(i64::try_from(self.stale_secs).unwrap_or(0)).bind(MAX_OWNERS).fetch_all(self.repo.pool()).await?;
         rows.into_iter().map(parse_node).collect()
     }
@@ -222,11 +222,29 @@ impl RemoteAdapter {
         checks: &mut ReplicaChecks,
     ) -> Result<Option<Bytes>, Error> {
         let _permit = self.permits.acquire().await.map_err(|_| conflict())?;
-        let result = match self.target(node).await {
+        let mut result = match self.target(node).await {
             Ok((client, url, token)) => client.get_chunk(&url, &token, p.id, p.len, p.digest).await,
             Err(e) => Err(e),
         };
+        if let (Some(cipher), Ok(raw)) = (&self.cipher, &result) {
+            let (chunk,digest,len):(String,String,i64)=sqlx::query_as("SELECT c.chunk_id,c.plaintext_digest,c.plaintext_length FROM chunks c JOIN chunk_generations g USING(chunk_id) WHERE g.generation_id=? AND g.payload_format='mdch_xchacha20poly1305_v1'").bind(p.id.to_string()).fetch_one(self.repo.pool()).await?;
+            let context = crate::crypto::Context {
+                chunk: chunk.parse().map_err(|_| conflict())?,
+                generation: p.id,
+                digest: digest.parse().map_err(|_| conflict())?,
+                len: u64::try_from(len).map_err(|_| conflict())?,
+            };
+            if cipher.open(context, raw).is_err() {
+                result = Err(Error::IntegrityFailure(
+                    "encrypted payload authentication failed".into(),
+                ));
+            }
+        }
         let status = match &result {
+            Err(Error::IntegrityFailure(m)) if m == "encrypted payload authentication failed" => {
+                checks.authentication_failed += 1;
+                "AEAD_FAILED"
+            }
             Ok(_) => {
                 checks.verified += 1;
                 "VALID"
@@ -440,9 +458,9 @@ impl MetadataRepository {
  coalesce(r.observation='VALID' AND julianday(r.observed_at) BETWEEN julianday('now')-?1/86400.0 AND julianday('now')+1.0/86400,0) recent
  FROM required q LEFT JOIN durable_replicas r USING(generation_id) LEFT JOIN node_health h USING(node_id) LEFT JOIN storage_nodes n USING(node_id)),
  counts AS (SELECT generation_id,rf,count(node_id) receipts,count(distinct failure_domain) domains,sum(live AND recent) good,
- sum(observation='MISSING') missing,sum(observation='CORRUPT') corrupt,
+ sum(observation='MISSING') missing,sum(observation IN ('CORRUPT','AEAD_FAILED')) corrupt,
  sum(node_id IS NOT NULL AND (observed_health IN ('UNREACHABLE','OFFLINE') OR observation IN ('UNREACHABLE','TIMEOUT'))) unreachable,
- sum(node_id IS NOT NULL AND (NOT live OR NOT recent) AND observed_health NOT IN ('UNREACHABLE','OFFLINE') AND observation NOT IN ('MISSING','CORRUPT','UNREACHABLE','TIMEOUT')) unknown
+ sum(node_id IS NOT NULL AND (NOT live OR NOT recent) AND observed_health NOT IN ('UNREACHABLE','OFFLINE') AND observation NOT IN ('MISSING','CORRUPT','AEAD_FAILED','UNREACHABLE','TIMEOUT')) unknown
  FROM samples GROUP BY generation_id)
  SELECT count(*),sum(receipts<rf),sum(good<rf),sum(good=0),sum(domains<rf),sum(receipts),sum(unreachable),sum(unknown),sum(missing),sum(corrupt),
  (SELECT sum(bytes) FROM capacity_reservations WHERE state='RESERVED'),
@@ -528,6 +546,9 @@ mod tests {
     }
     async fn fixture(dir: &tempfile::TempDir) -> (MetadataRepository, NodeId) {
         let repo = MetadataRepository::open(dir.path(), 5, 3000).await.unwrap();
+        repo.ensure_cluster_settings(meshdrive_core::ChunkSize::new(65536).unwrap())
+            .await
+            .unwrap();
         let n = NodeId::new();
         repo.enroll_node(
             n,
@@ -553,7 +574,7 @@ mod tests {
             .await
             .unwrap();
         sqlx::query("INSERT INTO chunks(chunk_id,plaintext_digest,plaintext_length,claim_upload_id,expected_generation_id,state,created_at,updated_at) VALUES(?,?,100,?,?,'CREATING','t','t')").bind(c.to_string()).bind(hash_plaintext_chunk(c.to_string().as_bytes()).to_string()).bind(u.to_string()).bind(id.to_string()).execute(repo.pool()).await.unwrap();
-        sqlx::query("INSERT INTO chunk_generations VALUES(?,?,'development_plaintext_v1',NULL,NULL,'CREATING','t')").bind(id.to_string()).bind(c.to_string()).execute(repo.pool()).await.unwrap();
+        sqlx::query("INSERT INTO chunk_generations VALUES(?,?,'development_plaintext_v1',NULL,NULL,'CREATING','t','development_plaintext_v1')").bind(id.to_string()).bind(c.to_string()).execute(repo.pool()).await.unwrap();
         (
             u,
             Payload {

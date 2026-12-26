@@ -36,19 +36,9 @@ impl NodeCredentialVerifier {
     /// Loads a verifier from a file containing the 64-char lowercase hex SHA-256 hash
     /// of the node's bearer token.
     pub fn load_verifier_file(path: &Path) -> Result<Self, NodeError> {
-        use std::os::unix::fs::PermissionsExt;
-        let meta = fs::symlink_metadata(path)
-            .map_err(|_| NodeError::InvalidInput("verifier unavailable".into()))?;
-        if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() > 66 {
-            return Err(NodeError::InvalidInput(
-                "expected private regular verifier file".into(),
-            ));
-        }
-        let content = fs::read_to_string(path).map_err(|e| {
-            tracing::error!(error = %e, "failed to read node credential verifier file");
-            NodeError::Internal("failed to read credential verifier".to_owned())
-        })?;
-        let trimmed = content.trim();
+        let invalid = || NodeError::InvalidInput("expected private regular verifier file".into());
+        let bytes = meshdrive_protocol::tls::private_file(path, 66).map_err(|_| invalid())?;
+        let trimmed = std::str::from_utf8(&bytes).map_err(|_| invalid())?.trim();
         if trimmed.len() != 64
             || !trimmed
                 .bytes()

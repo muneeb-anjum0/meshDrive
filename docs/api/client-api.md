@@ -1,6 +1,8 @@
 # Client REST API Specification (`/api/v1/`)
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Secure clients verify the coordinator certificate and use HTTPS with the admin bearer. Verification includes replicas.authentication_failed for failed authenticated decodes. See [secure operation](../security/secure-cluster.md).
 
 Admin bearer authentication protects GET /api/v1/cluster, GET and POST /api/v1/nodes and GET /api/v1/nodes/{id}. Enrollment requires expected_node_id, display_name, endpoint_url and outbound_credential_ref pointing to state_dir/credentials/<UUID>. failure_domain is optional.
 Use `?replication_factor=2`, `X-Replication-Factor` or `X-MeshDrive-Replication-Factor`. Values must agree. Remote uploads accept 1 through 5, default 2. Local uploads accept only 1. Insufficient destinations return 507. Idempotency keys include the effective RF in request matching.

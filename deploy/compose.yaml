@@ -3,6 +3,8 @@ x-service: &service
   user: "${OWNER}"
   stop_grace_period: 20s
   read_only: true
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
 services:
   coordinator:
     networks: [default, ingress]

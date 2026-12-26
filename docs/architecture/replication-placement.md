@@ -25,7 +25,7 @@ The coordinator validates domain labels as 1 to 64 ASCII letters, digits, dots, 
 flowchart TD
     Digest --> Active{Active generation?}
     Active -->|No| Claim[Claim new identity]
-    Active -->|Yes| Match[Re-encode input and match descriptor]
+    Active -->|Yes| Match[Authenticate canonical bytes and compare input]
     Match --> Verify[GET and independently check existing owners]
     Verify --> Sufficient{Enough good copies?}
     Sufficient -->|Yes| Stage[Stage manifest entry]

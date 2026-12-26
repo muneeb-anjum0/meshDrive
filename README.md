@@ -1,10 +1,23 @@
 # MeshDrive
 
-MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. This development build supports persistent deduplication, verified streaming and replicated placement with read failover. **Use disposable, non-sensitive files.** Payloads and bearer tokens cross the development network in plaintext.
+MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. The coordinator encrypts each new chunk generation once and places identical ciphertext on distinct storage nodes. Clients and nodes use TLS 1.3 with separate bearer credentials. The coordinator sees plaintext and keeps filenames, lengths and BLAKE3 digests in SQLite.
+
+## Encryption and keys
+
+Secure remote mode uses XChaCha20-Poly1305 with one random 32-byte cluster key and a fresh 24-byte nonce per new generation. The authenticated data binds both chunk IDs, the expected plaintext digest, size and format. A duplicate must match an authenticated existing copy. Extending its replication factor copies those bytes unchanged. Every encrypted copy costs 52 extra bytes.
+
+The lab commands below provision everything automatically. For manual provisioning, create a private directory outside the checkout as the coordinator user and run this once for a **new cluster**.
+
+```bash
+install -d -m 700 "$HOME/.meshdrive"
+target/debug/meshdrive-coordinator init-key "$HOME/.meshdrive/master.key"
+```
+
+Set `master_key_file` to that path. Keep a protected offline backup separate from the database backup. A replacement key cannot recover existing data. Read the [key, TLS and restore instructions](docs/security/secure-cluster.md) before storing files.
 
 ## Running a cluster
 
-Use Linux, Rust 1.100.1, a C toolchain and Python 3.11+. Compose additionally uses Docker Compose v2 or later, GNU strip and ldd. Run from the checkout as a regular user.
+Use Linux, Rust 1.100.1, a C toolchain OpenSSL 3 and Python 3.11+. Compose additionally uses Docker Compose v2 or later, GNU strip and ldd. Run from the checkout as a regular user.
 
 ```bash
 cargo build --workspace --locked
@@ -15,14 +28,14 @@ python3 deploy/demo.py --cluster "$HOME/meshdrive-lab"
 
 The native and Docker smoke tests each create three nodes and a coordinator, verify a 9 MiB transfer, restart all four, check deduplication and stop an owner. They compare the two physical copies of each generation, download during the outage and reject a fresh RF3 upload with only two nodes available. Use `--rf1` to run the historical single-copy scenario. They remove their temporary clusters. The last command provisions a **new** persistent Compose directory and leaves it running. See [deployment](docs/deployment/deployment-model.md) for startup and cleanup.
 
-From the persistent directory, upload and retrieve a file with curl. This example passes the admin header through stdin to keep it out of process arguments.
+The script generates a private CA and seven-day service certificates with matching IP or DNS names. Keep the CA signing key outside service mounts. From the persistent directory, upload and retrieve a file with curl. This example passes the admin header through stdin to keep it out of process arguments.
 
 ```bash
 cd "$HOME/meshdrive-lab"
-base="http://127.0.0.1:$(sed -n 's/^PORT=//p' .env)/api/v1"
+base="https://127.0.0.1:$(sed -n 's/^PORT=//p' .env)/api/v1"
 mesh_request() {
-  python3 -c 'import tomllib; print("Authorization: Bearer", tomllib.load(open("c/config.toml","rb"))["admin_token"])' |
-    curl --fail --silent --show-error --header @- "$@"
+  python3 -c 'from pathlib import Path; print("Authorization: Bearer", Path("c/state/admin.token").read_text().strip())' |
+    curl --cacert ca.pem --fail --silent --show-error --header @- "$@"
 }
 mesh_request "$base/cluster"
 printf 'MeshDrive test\n' > sample.txt
@@ -53,11 +66,11 @@ An upload can reuse checked copies or extend an existing generation with matchin
 
 ```mermaid
 flowchart LR
-    Client -->|Bearer| Coordinator
+    Client -->|TLS and admin bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
-    Coordinator -->|Generation X| A[Node A]
-    Coordinator -->|Generation X| B[Node B]
-    Coordinator -->|Other chunks| C[Node C]
+    Coordinator -->|TLS and sealed generation X| A[Node A]
+    Coordinator -->|TLS and sealed generation X| B[Node B]
+    Coordinator -->|TLS and other sealed chunks| C[Node C]
 ```
 
 ### Upload
@@ -67,9 +80,12 @@ sequenceDiagram
     Client->>Coordinator: Stream file with optional RF
     loop Each chunk
         Coordinator->>SQLite: Resolve digest or claim generation
+        opt New generation
+            Coordinator->>Coordinator: Seal once with fresh nonce
+        end
         opt Active generation
             Coordinator->>Nodes: GET recorded copies until sufficient
-            Coordinator->>SQLite: Record independent checks
+            Coordinator->>SQLite: Record checks after AEAD and content verification
         end
         opt Additional copies needed
             Coordinator->>SQLite: Reserve distinct destinations atomically
@@ -90,8 +106,9 @@ flowchart TD
     Next -->|Yes| GET[Fetch a complete bounded response]
     GET --> Valid{Owner, length and digest valid?}
     Valid -->|No| Next
-    Valid -->|Yes| Decode[Decode and check plaintext]
-    Decode --> Last{Last chunk?}
+    Valid -->|Yes| Decode{AEAD and plaintext valid?}
+    Decode -->|No| Next
+    Decode -->|Yes| Last{Last chunk?}
     Last -->|No| Stream[Send verified chunk]
     Stream --> Next
     Last -->|Yes| Whole{File size and digest valid?}
@@ -117,7 +134,7 @@ stateDiagram-v2
 ```mermaid
 flowchart TB
     Services[meshdrive-coordinator] --> PayloadTransport
-    PayloadTransport --> LocalAdapter --> Store[meshdrive-storage]
+    PayloadTransport -->|Development only| LocalAdapter --> Store[meshdrive-storage]
     PayloadTransport --> RemoteAdapter --> Protocol[meshdrive-protocol]
     Protocol --> Node[meshdrive-node] --> Store
     Store --> Core[meshdrive-core]
@@ -152,9 +169,9 @@ cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 
 ## Roadmap
 
-Phases 0 through 5 cover the design, local storage, coordinator, authenticated nodes and replication. Encryption and recovery are planned next. CLI, web, hardening, failure tests, benchmarking and packaging follow. There is one coordinator and no automatic repair.
+Phases 0 through 6 cover the design, local storage, coordinator, authenticated nodes replication and encryption. Recovery is planned next. CLI, web, hardening, failure tests, benchmarking and packaging follow. There is one coordinator and no automatic repair.
 
-## Future architecture (Phases 6–13)
+## Future architecture (Phases 7–13)
 
 ```mermaid
 flowchart TB
@@ -179,12 +196,13 @@ flowchart TB
 Use an isolated network and synchronize the host clocks. A poll rejects observations older than `health_stale_after_secs` or more than one second in the future. Issue a separate random token for each node. The admin controls where enrollment sends a credential, so verify the endpoint before enrollment. The generated configs and credential files must remain private. The distributed smoke tests use three processes or containers on one host, which share a disk failure domain.
 
 
-- MeshDrive stores unencrypted `MDDEV01\0` development payloads on distinct nodes or in a single local development store. RF1 has no node-loss redundancy.
-- The coordinator binds to loopback (`127.0.0.1`) by default and requires `development_mode = true`.
-- Physical garbage collection is disabled; logically deleted files retain their physical chunks on disk.
-- Losing the coordinator's SQLite database without backups makes stored chunks unrecoverable.
+- Only explicit `development_mode = true` supports plaintext HTTP and `MDDEV01`. Run `python3 deploy/demo.py --legacy` or add `--docker` for old RF2 tests. Use disposable data on an isolated host. RF1 has no redundancy. Migrate by verified export and re-upload into a separate secure cluster.
+- File equality, sizes and access patterns can leak. An administrator with coordinator access can recover plaintext. A malicious node can withhold or discard replicas.
+- Deletion is logical. There is no automatic repair, physical collection, key rotation or coordinator failover.
 
 ## Docs
+
+- [Phase 6 verification](docs/phases/phase-06-report.md) and [security decision](docs/adr/0016-authenticated-storage.md)
 
 - [Documentation Index](docs/index.md)
 - [Product Requirements & MVP Scope](docs/product/requirements.md)

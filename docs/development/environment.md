@@ -1,8 +1,8 @@
 # Development Environment & Phase 1 Setup Plan
 
-## Phase 5 implementation
+## Phase 6 implementation
 
-The current Linux environment supports Docker 29.10.2 and Compose 5.8.1. Python 3.11+, GNU binutils and glibc are used for the Compose demo. The historical environment survey follows.
+OpenSSL 3 provisions the temporary CA and certificate fixtures. See [secure operation](../security/secure-cluster.md). The current Linux environment supports Docker 29.10.2 and Compose 5.8.1. Python 3.11+, GNU binutils and glibc are used for the Compose demo. The historical environment survey follows.
 
 See [ADR 0015](../adr/0015-replication.md) for the current contract. The original design below includes future capabilities.
 

@@ -19,6 +19,12 @@ pub const MAX_CHUNK_SIZE_BYTES: u64 = 64 * 1024 * 1024;
 #[serde(transparent)]
 pub struct SecretString(String);
 
+impl Drop for SecretString {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.0);
+    }
+}
+
 impl SecretString {
     /// Wraps a secret string.
     #[must_use]

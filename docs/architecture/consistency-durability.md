@@ -1,6 +1,8 @@
 # Consistency, Durability & Availability Model
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Encryption precedes remote publication. Retries reuse the canonical bytes. An uncertain ciphertext write remains charged even after cancellation. See [secure operation](../security/secure-cluster.md).
 
 Node publication and SQL commit are separate durability boundaries. A crash between them can leave an orphan. Startup marks outstanding writes uncertain and retires unfinished generation claims.
 

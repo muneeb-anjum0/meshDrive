@@ -37,7 +37,11 @@ impl QuotaManager {
         quota_bytes: u64,
         safety_reserve_bytes: u64,
     ) -> Result<Arc<Self>, NodeError> {
-        let managed = sum_dir_bytes(&storage_root.join("payloads"))?;
+        let managed = sum_dir_bytes(&storage_root.join(if storage_root.join("chunks").is_dir() {
+            "chunks"
+        } else {
+            "payloads"
+        }))?;
         let staging = sum_dir_bytes(&storage_root.join("tmp"))?;
         Ok(Arc::new(Self {
             node_id,

@@ -1,7 +1,7 @@
 //! Administrative bearer-token authentication with constant-time verification.
 
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Write};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
@@ -24,26 +24,9 @@ impl std::fmt::Debug for AdminCredential {
 
 /// The parent directory is service-owned. Check the opened inode before reading.
 pub(crate) fn read_private_token(path: &Path) -> Result<SecretString, CoordinatorError> {
-    use std::os::unix::fs::MetadataExt;
     let invalid = || CoordinatorError::InvalidInput("expected private regular token file".into());
-    let before = fs::symlink_metadata(path).map_err(|_| invalid())?;
-    if !before.is_file() {
-        return Err(invalid());
-    }
-    let file = fs::File::open(path).map_err(|_| invalid())?;
-    let meta = file.metadata().map_err(|_| invalid())?;
-    if !meta.is_file()
-        || meta.mode() & 0o077 != 0
-        || meta.nlink() != 1
-        || (before.dev(), before.ino()) != (meta.dev(), meta.ino())
-    {
-        return Err(invalid());
-    }
-    let mut raw = String::new();
-    file.take(4097)
-        .read_to_string(&mut raw)
-        .map_err(|_| invalid())?;
-    let token = raw.trim();
+    let raw = meshdrive_protocol::tls::private_file(path, 4096).map_err(|_| invalid())?;
+    let token = std::str::from_utf8(&raw).map_err(|_| invalid())?.trim();
     if raw.len() > 4096 || token.is_empty() || !token.bytes().all(|c| c.is_ascii_graphic()) {
         return Err(invalid());
     }
@@ -142,4 +125,14 @@ fn generate_bearer_token() -> Result<SecretString, CoordinatorError> {
         let _ = write!(hex, "{b:02x}");
     }
     Ok(SecretString::new(hex))
+}
+
+pub(crate) fn validate_secure_token(token: &SecretString) -> Result<(), CoordinatorError> {
+    let bytes = token.expose_secret().as_bytes();
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return Err(CoordinatorError::InvalidInput(
+            "secure bearer requires 64 hexadecimal characters".into(),
+        ));
+    }
+    Ok(())
 }

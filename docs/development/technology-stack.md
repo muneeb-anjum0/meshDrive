@@ -11,7 +11,7 @@
 | **Reqwest (`rustls-tls`)** | Coordinator→Node & CLI HTTP client | `hyper` directly | Disable default OpenSSL features; disable auto-redirects for node client | Phase 4 (or 3) |
 | **SQLx + SQLite** | Persistent coordinator metadata | `rusqlite`, Postgres | Single-writer WAL contention; use short transactions + `busy_timeout` | Phase 3 |
 | **BLAKE3** | Plaintext & payload hashing | SHA-256 | Fast parallel hashing; digest reveals chunk equality in dedup DB | Phase 2 |
-| **chacha20poly1305 + zeroize** | Authenticated XChaCha20-Poly1305 encryption | AES-256-GCM | 24-byte nonces prevent random-nonce collision; `zeroize` is best-effort | Phase 6 |
+| **chacha20poly1305 + zeroize** | Authenticated XChaCha20-Poly1305 encryption | AES-256-GCM | 24-byte random nonces make collisions unlikely; `zeroize` is best-effort | Phase 6 |
 | **Clap + Serde + TOML + Tracing + thiserror/anyhow** | CLI, config, serialization, logs, errors | `argh`, `log` | Redact all secrets in `Tracing`/`Debug` | Phase 1–8 |
 | **utoipa + openapi-typescript** | Contract-first/Rust-first OpenAPI & TS types | Hand-written TS types | Adds derive macros; prevents API drift | Phase 3 / 9 |
 | **React + TS + Vite + Tailwind + Vitest + Playwright** | Web UI & frontend testing | Svelte, Next.js | Verify Vite/Playwright compatibility with Node v24 | Phase 9 |

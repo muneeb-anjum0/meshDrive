@@ -1,6 +1,8 @@
 # Internal Storage-Node Protocol (`/internal/v1/`)
 
-## Phase 5 implementation
+## Phase 6 implementation
+
+Secure nodes require TLS 1.3, a dedicated bearer verifier and the encrypted format. Physical checks cover the whole MDCH envelope. Only the coordinator checks the tag. See [secure operation](../security/secure-cluster.md).
 
 Public GET /health and /ready expose service status. Under /internal/v1, authenticate GET /identity, /health and /capacity, PUT/HEAD/GET /chunks/{generation_id} and POST /chunks/{generation_id}/verify. PUT requires Content-Length and X-MeshDrive-Payload-Digest. Verification accepts expected_length and expected_digest. No DELETE handler is enabled.
 Placement operations carry `X-MeshDrive-Node-Id`. Authenticated nodes reject a mismatched ID before dispatch. The coordinator requires the expected ID in the response and checks the BLAKE3 digest header and body on GET. PUT returns 201 with created=true or 200 with created=false. Unresolved acknowledgments never count as a confirmed placement.

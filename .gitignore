@@ -31,3 +31,11 @@ coordinator.lock
 .idea/
 .vscode/
 *.swp
+
+# MeshDrive private deployment state
+**/state/credentials/
+admin.token
+verifier
+*.csr
+*.p12
+*.devchunk

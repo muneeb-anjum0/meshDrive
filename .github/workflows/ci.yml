@@ -61,3 +61,21 @@ jobs:
 
       - name: Build and smoke-test Compose cluster
         run: python3 deploy/demo.py --docker
+
+      - name: Check legacy replicated clusters
+        run: |
+          python3 deploy/demo.py --legacy
+          python3 deploy/demo.py --legacy --docker
+
+      - name: Check authenticated envelope vectors and parser
+        run: cargo test --locked -p meshdrive-coordinator crypto::tests
+
+      - name: Review locked dependencies against RustSec
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo audit
+
+      - name: Render Markdown diagrams
+        run: |
+          npm install --prefix "$RUNNER_TEMP/diagrams" --ignore-scripts --no-audit --no-fund mermaid@11.12.0
+          python3 deploy/render_mermaid.py google-chrome "$RUNNER_TEMP/diagrams/node_modules/mermaid/dist/mermaid.min.js"

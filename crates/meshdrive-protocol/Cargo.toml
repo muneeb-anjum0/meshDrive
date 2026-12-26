@@ -9,6 +9,12 @@ description = "Shared versioned wire contracts and error schemas for MeshDrive"
 workspace = true
 
 [dependencies]
+tokio-rustls.workspace = true
+tokio.workspace = true
+axum.workspace = true
+futures-util.workspace = true
+zeroize.workspace = true
+rustix = { workspace = true, features = ["process"] }
 meshdrive-core = { path = "../meshdrive-core" }
 serde.workspace = true
 thiserror.workspace = true
