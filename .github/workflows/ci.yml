@@ -79,3 +79,11 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/diagrams" --ignore-scripts --no-audit --no-fund mermaid@11.12.0
           python3 deploy/render_mermaid.py google-chrome "$RUNNER_TEMP/diagrams/node_modules/mermaid/dist/mermaid.min.js"
+
+      - name: Check recovery claims, scrubbing and interrupted publication
+        run: cargo test --locked -p meshdrive-coordinator recovery
+
+      - name: Exercise encrypted repair, quota blocking and drain
+        run: |
+          python3 deploy/demo.py --recovery
+          python3 deploy/demo.py --docker --recovery

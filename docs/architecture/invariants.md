@@ -1,6 +1,8 @@
 # Formal System Invariants
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Replacement copies preserve the authenticated bytes. Claims and reservations are fenced. Retirement checks live RF and post-drain verification. Physical deletion remains disabled. See [recovery](../architecture/recovery-repair.md).
 
 Each generation has one immutable format. Secure replicas share the same authenticated envelope and must pass verification before reuse. See [secure operation](../security/secure-cluster.md).
 

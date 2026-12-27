@@ -1,6 +1,8 @@
 # Upload Pipeline & Concurrent Deduplication
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Foreground extension shares the generation lock and debit ledger with repair. Only active owners count at manifest commit. See [recovery](../architecture/recovery-repair.md).
 
 Secure writes seal a new generation once. Extension authenticates and copies the existing bytes. See [secure operation](../security/secure-cluster.md).
 

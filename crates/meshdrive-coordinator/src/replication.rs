@@ -1,4 +1,5 @@
 //! Generation-scoped replica admission, publication and authenticated retrieval.
+pub(crate) mod recovery;
 use crate::{
     cluster::{RemoteAdapter, RemoteNodeClient, read_credential},
     error::CoordinatorError as Error,
@@ -191,7 +192,15 @@ impl RemoteAdapter {
         Ok((client, url, token))
     }
     async fn publish(&self, a: Attempt, data: Bytes) -> Result<bool, Error> {
-        let _permit = self.permits.acquire().await.map_err(|_| conflict())?;
+        self.publish_checked(a, data, false).await
+    }
+    async fn publish_checked(
+        &self,
+        a: Attempt,
+        data: Bytes,
+        read_back: bool,
+    ) -> Result<bool, Error> {
+        let permit = self.permits.acquire().await.map_err(|_| conflict())?;
         let target = self.target(a.node).await;
         self.repo.transition(&a, "WRITING").await?;
         let ok = match target {
@@ -201,6 +210,13 @@ impl RemoteAdapter {
                 .is_ok(),
             Err(_) => false,
         };
+        drop(permit);
+        let ok = ok
+            && (!read_back
+                || self
+                    .read_one(a.p, a.node, None, &mut ReplicaChecks::default())
+                    .await?
+                    .is_some());
         self.repo
             .transition(&a, if ok { "CONFIRMED" } else { "UNCERTAIN" })
             .await?;
@@ -209,7 +225,7 @@ impl RemoteAdapter {
 
     async fn owners(&self, p: Payload) -> Result<Vec<NodeId>, Error> {
         let rows=sqlx::query_scalar::<_,String>("SELECT r.node_id FROM durable_replicas r JOIN node_health h USING(node_id)
- WHERE r.generation_id=? AND r.expected_payload_length=? AND r.expected_payload_digest=?
+  JOIN storage_nodes n USING(node_id) WHERE n.operational_intent!='RETIRED' AND r.generation_id=? AND r.expected_payload_length=? AND r.expected_payload_digest=?
  ORDER BY (r.observation IN ('MISSING','CORRUPT','AEAD_FAILED')), (h.observed_health='HEALTHY' AND julianday(h.observed_at)>=julianday('now')-?/86400.0) DESC, (r.observation='VALID') DESC,r.node_id LIMIT ?")
  .bind(p.id.to_string()).bind(p.len.to_sqlite_i64()?).bind(p.digest.to_string()).bind(i64::try_from(self.stale_secs).unwrap_or(0)).bind(MAX_OWNERS).fetch_all(self.repo.pool()).await?;
         rows.into_iter().map(parse_node).collect()
@@ -221,7 +237,12 @@ impl RemoteAdapter {
         u: Option<UploadId>,
         checks: &mut ReplicaChecks,
     ) -> Result<Option<Bytes>, Error> {
-        let _permit = self.permits.acquire().await.map_err(|_| conflict())?;
+        let permit = self
+            .permits
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| conflict())?;
         let mut result = match self.target(node).await {
             Ok((client, url, token)) => client.get_chunk(&url, &token, p.id, p.len, p.digest).await,
             Err(e) => Err(e),
@@ -234,7 +255,18 @@ impl RemoteAdapter {
                 digest: digest.parse().map_err(|_| conflict())?,
                 len: u64::try_from(len).map_err(|_| conflict())?,
             };
-            if cipher.open(context, raw).is_err() {
+            // Authentication can process a full configured chunk. A cancelled
+            // parent must not free the memory budget while this child runs.
+            let cipher = cipher.clone();
+            let data = raw.clone();
+            let child = self.tracker.enter();
+            let valid = tokio::task::spawn_blocking(move || {
+                let _owned = (child, permit);
+                cipher.open(context, &data).is_ok()
+            })
+            .await
+            .map_err(|_| Error::Internal("authentication worker failed".into()))?;
+            if !valid {
                 result = Err(Error::IntegrityFailure(
                     "encrypted payload authentication failed".into(),
                 ));
@@ -280,7 +312,9 @@ impl RemoteAdapter {
         };
         let _gate = self.repo.write_gate.lock().await;
         let mut tx = self.repo.pool().begin().await?;
-        sqlx::query("UPDATE chunk_replicas SET observation=?1,observed_at=?2,last_verified_at=CASE WHEN ?1='VALID' THEN ?2 ELSE last_verified_at END WHERE generation_id=?3 AND node_id=?4 AND placement_state='CONFIRMED'").bind(status).bind(chrono::Utc::now().to_rfc3339()).bind(p.id.to_string()).bind(node.to_string()).execute(&mut *tx).await?;
+        sqlx::query("UPDATE chunk_replicas SET
+ observation=CASE WHEN observation IN ('MISSING','CORRUPT','AEAD_FAILED') AND ?1 NOT IN ('MISSING','CORRUPT','AEAD_FAILED','VALID') THEN observation ELSE ?1 END,
+ observed_at=?2,last_verified_at=CASE WHEN ?1='VALID' THEN ?2 ELSE last_verified_at END WHERE generation_id=?3 AND node_id=?4 AND placement_state='CONFIRMED'").bind(status).bind(chrono::Utc::now().to_rfc3339()).bind(p.id.to_string()).bind(node.to_string()).execute(&mut *tx).await?;
         if let Some(upload) = u.filter(|_| result.is_ok()) {
             evidence(&mut tx, upload, p.id, node).await?;
         }
@@ -324,19 +358,30 @@ impl RemoteAdapter {
         let mut need = usize::from(rf);
         let nodes = self.owners(p).await?;
         let mut checks = ReplicaChecks::default();
+        let mut valid_source = false;
         for &node in &nodes {
+            let active = sqlx::query_scalar::<_, bool>(
+                "SELECT operational_intent='ACTIVE' FROM storage_nodes WHERE node_id=?",
+            )
+            .bind(node.to_string())
+            .fetch_one(self.repo.pool())
+            .await?;
             if self
-                .read_one(p, node, Some(u), &mut checks)
+                .read_one(p, node, active.then_some(u), &mut checks)
                 .await?
                 .is_some()
             {
+                valid_source = true;
+                if !active {
+                    continue;
+                }
                 need -= 1;
                 if need == 0 {
                     return Ok(());
                 }
             }
         }
-        if !nodes.is_empty() && need == usize::from(rf) {
+        if !nodes.is_empty() && !valid_source {
             if checks.unreachable + checks.unknown > 0 {
                 return Err(Error::ServiceUnavailable(
                     "no reachable verified source replica".into(),
@@ -544,7 +589,7 @@ mod tests {
             nodes.rotate_left(1);
         }
     }
-    async fn fixture(dir: &tempfile::TempDir) -> (MetadataRepository, NodeId) {
+    pub(super) async fn fixture(dir: &tempfile::TempDir) -> (MetadataRepository, NodeId) {
         let repo = MetadataRepository::open(dir.path(), 5, 3000).await.unwrap();
         repo.ensure_cluster_settings(meshdrive_core::ChunkSize::new(65536).unwrap())
             .await

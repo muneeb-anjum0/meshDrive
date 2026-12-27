@@ -211,6 +211,9 @@ pub struct NodeListResponse {
 /// Response from `GET /api/v1/cluster`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterSummaryResponse {
+    /// Latest maintenance observations, populated for secure clusters.
+    #[serde(default)]
+    pub recovery: RecoverySummary,
     /// Counts for distinct generations referenced by live files.
     #[serde(default)]
     pub replication: ReplicationSummary,
@@ -257,4 +260,31 @@ pub struct ReplicationSummary {
     pub unsettled_bytes: u64,
     /// Charged despite ambiguous outcomes.
     pub uncertain_bytes: u64,
+}
+
+/// Persistent scheduler and active protection counts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoverySummary {
+    /// Queued generations.
+    pub pending: i64,
+    /// Live claims.
+    pub running: i64,
+    /// Transient failures with deferred eligibility.
+    pub retry_wait: i64,
+    /// Jobs awaiting capacity or a verified source.
+    pub blocked: i64,
+    /// Historical successful jobs.
+    pub completed: i64,
+    /// Draining nodes.
+    pub draining: i64,
+    /// Referenced generations with insufficient available active nodes.
+    pub degraded: i64,
+    /// Generations with more verified active replicas than required.
+    pub excess: i64,
+    /// Outstanding repair charges, including uncertain writes.
+    pub reserved_bytes: i64,
+    /// Unix time of the last completed generation inspection.
+    pub last_scrub: Option<i64>,
+    /// Number of generation inspections, including repeats.
+    pub checked: i64,
 }

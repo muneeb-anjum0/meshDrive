@@ -17,7 +17,7 @@ flowchart TD
     More -->|No| Debit[Persist all intentions and debits in the same transaction]
 ```
 
-The coordinator validates domain labels as 1 to 64 ASCII letters, digits, dots, underscores or hyphens. Missing labels provide no independence evidence. Equal or unknown labels are allowed. `reduced_domain_diversity` counts generations with fewer distinct known domains than the target. This soft preference gives no guarantee of separate disks or balanced load. DRAINING nodes remain readable. The public API offers no retirement or drain orchestration.
+The coordinator validates domain labels as 1 to 64 ASCII letters, digits, dots, underscores or hyphens. Missing labels provide no independence evidence. Equal or unknown labels are allowed. `reduced_domain_diversity` counts generations with fewer distinct known domains than the target. This soft preference gives no guarantee of separate disks or balanced load. DRAINING nodes remain readable. [Drain and retirement](recovery-repair.md) require admin authorization.
 
 ## Reuse and partial failure
 
@@ -95,6 +95,6 @@ flowchart TD
 
 The cluster summary counts each referenced generation once. `under_replicated` measures structural receipt shortage. `insufficient_recent_verification` counts generations below target using recent positive payload observations on fresh healthy non-retired owners. `no_observed_readable_copy` means zero such observations. These are snapshots. A healthy poll cannot refresh a payload digest. Outages preserve historical confirmation. Observation categories can overlap, for example a missing object on a now offline node.
 
-Within a tier prefer fresh healthy owners, then positive observations, then ascending UUID. Suspect missing or corrupt copies come last and must pass a new full GET. At most 32 confirmed owners can accumulate per generation, including extensions. Each is tried at most once per entry. Invalid digest headers, wrong identities, timeouts and short bodies cannot supply plaintext. Verify the envelope, plaintext and final file before releasing the final frame. Explicit verification inspects all owners and reports counts by manifest entry. There is no background repair.
+Within a tier prefer fresh healthy owners, then positive observations, then ascending UUID. Suspect missing or corrupt copies come last and must pass a new full GET. At most 32 confirmed owners can accumulate per generation, including extensions. Each is tried at most once per entry. Invalid digest headers, wrong identities, timeouts and short bodies cannot supply plaintext. Verify the envelope, plaintext and final file before releasing the final frame. Explicit verification inspects all owners and reports counts by manifest entry. The secure scheduler re-evaluates these observations separately.
 
 See [ADR 0015](../adr/0015-replication.md) and the [metadata model](metadata-model.md).

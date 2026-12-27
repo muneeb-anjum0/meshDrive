@@ -1,6 +1,8 @@
 # Consistency, Durability & Availability Model
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Recovery retains uncertain writes across cancellation and only adopts an active placement after durable verification and a matching authenticated GET. Incomplete repair claims retry on startup. See [recovery](../architecture/recovery-repair.md).
 
 Encryption precedes remote publication. Retries reuse the canonical bytes. An uncertain ciphertext write remains charged even after cancellation. See [secure operation](../security/secure-cluster.md).
 

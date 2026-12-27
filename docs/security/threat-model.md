@@ -1,6 +1,8 @@
 # Security Architecture & Threat Model
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+A storage node may lie about publication. Repair checks the receipt and authenticates a full readback. This still cannot prove future retention. See [recovery](../architecture/recovery-repair.md).
 
 Trust the coordinator, its host, metadata and private CA. Assume nodes may read, replay, modify or lose their stored bytes. Treat network traffic as hostile. Only explicit development clusters use HTTP. See [secure operation](../security/secure-cluster.md).
 

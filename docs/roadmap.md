@@ -1,5 +1,7 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
+[Recovery operations](architecture/recovery-repair.md) · [ADR 0017](adr/0017-automatic-recovery.md) · [Phase 7 report](phases/phase-07-report.md)
+
 [Secure operation](security/secure-cluster.md) · [ADR 0016](adr/0016-authenticated-storage.md) · [Phase 6 evidence](phases/phase-06-report.md)
 
 [Phase 5 report](phases/phase-05-report.md) · [Replication decision](adr/0015-replication.md) · [Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)
@@ -16,7 +18,7 @@
 | **4** | **Done** | Distributed storage nodes | Phase 3, Docker | `meshdrive-node` daemon, `/internal/v1/`, health poller, 3-node Compose | Remote write/read works; auth enforced |
 | **5** | **Done** | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
 | **6** | **Done** | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
-| **7** | Planned | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, generation-aware GC dry-run | Survives 1-node loss; repair restores RF |
+| **7** | **Done** | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, metadata-only orphan classification | Survives 1-node loss; repair restores RF |
 | **8** | Planned | Complete CLI | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
 | **9** | Planned | Complete Web UI | Phase 7, Node | React/TS/Tailwind SPA, OpenAPI typegen, all 7 views, Vitest/Playwright | CLI/UI parity verified; real metrics |
 | **10** | Planned | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
@@ -28,7 +30,7 @@
 
 ## 2. Target MVP limitations
 
-Phase 6 includes encryption and TLS. Garbage collection remains future work. These constraints describe the eventual MVP.
+Phase 7 includes verified replica repair and drain validation. Physical garbage collection remains deferred. These constraints describe the eventual MVP.
 
 1. **Single Coordinator SPOF:** Coordinator downtime halts reads/writes; HA/Raft is post-MVP.
 2. **Data-Plane Bottleneck:** All upload/download bytes stream through the coordinator for encryption/decryption.

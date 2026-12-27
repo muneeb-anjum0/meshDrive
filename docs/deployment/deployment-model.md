@@ -1,6 +1,8 @@
 # Deployment Architecture
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Use `python3 deploy/demo.py --recovery` or add `--docker` to exercise isolated recovery. For normal operation keep nodes online during draining. Allow spare capacity on distinct nodes. See [recovery](../architecture/recovery-repair.md).
 
 Secure bootstrap requires OpenSSL 3. Follow the private CA, backup and key permissions guide below before using the generated directory. See [secure operation](../security/secure-cluster.md).
 

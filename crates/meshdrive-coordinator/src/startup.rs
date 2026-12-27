@@ -24,6 +24,10 @@ use crate::storage::{LocalPayloadAdapter, PayloadTransport};
 /// Running coordinator instance holding the exclusive singleton lock and state.
 pub struct CoordinatorRuntime {
     tracker: Arc<LifecycleController>,
+    recovery: Option<(
+        Arc<crate::cluster::RemoteAdapter>,
+        crate::config::RecoveryPolicy,
+    )>,
     repo: MetadataRepository,
     services: CoordinatorServices,
     router: Router,
@@ -82,6 +86,7 @@ impl CoordinatorRuntime {
         let max_payload_bytes = chunk_size
             .as_byte_count()
             .checked_add(ByteCount::new(4096))?;
+        let mut recovery = None;
         let adapter: Arc<dyn PayloadTransport> = match config.storage_mode {
             crate::config::StorageMode::LocalDevelopment => {
                 let store =
@@ -92,20 +97,27 @@ impl CoordinatorRuntime {
                     Arc::clone(&tracker),
                 ))
             }
-            crate::config::StorageMode::RemoteCluster => Arc::new(crate::cluster::RemoteAdapter {
-                cipher: cipher.clone(),
-                stripes: (0..64).map(|_| tokio::sync::Mutex::new(())).collect(),
-                permits: tokio::sync::Semaphore::new(16),
-                stale_secs: config.health_stale_after_secs,
-                repo: repo.clone(),
-                client: crate::cluster::RemoteNodeClient::configured(
-                    config.node_ca_file.as_deref(),
-                    Duration::from_secs(config.remote_request_timeout_secs),
-                    max_payload_bytes.as_u64(),
-                )?,
-                allow_docker: config.allow_docker_node_endpoints,
-                credentials: config.state_dir.join("credentials"),
-            }),
+            crate::config::StorageMode::RemoteCluster => {
+                let remote = Arc::new(crate::cluster::RemoteAdapter {
+                    cipher: cipher.clone(),
+                    stripes: (0..64).map(|_| tokio::sync::Mutex::new(())).collect(),
+                    permits: Arc::new(tokio::sync::Semaphore::new(16)),
+                    tracker: Arc::clone(&tracker),
+                    stale_secs: config.health_stale_after_secs,
+                    repo: repo.clone(),
+                    client: crate::cluster::RemoteNodeClient::configured(
+                        config.node_ca_file.as_deref(),
+                        Duration::from_secs(config.remote_request_timeout_secs),
+                        max_payload_bytes.as_u64(),
+                    )?,
+                    allow_docker: config.allow_docker_node_endpoints,
+                    credentials: config.state_dir.join("credentials"),
+                });
+                if cipher.is_some() {
+                    recovery = Some((remote.clone(), config.recovery));
+                }
+                remote
+            }
         };
         repo.bind_security(
             chunk_size,
@@ -122,6 +134,11 @@ impl CoordinatorRuntime {
             );
         }
 
+        sqlx::query("UPDATE recovery_policy SET stale=?,grace=?")
+            .bind(i64::try_from(config.health_stale_after_secs).unwrap_or(30))
+            .bind(i64::try_from(config.recovery.outage_grace).unwrap_or(300))
+            .execute(repo.pool())
+            .await?;
         let (auth, generated_token) =
             AdminCredential::init_or_load(&config.state_dir, config.admin_token.as_ref())?;
         if cipher.is_some()
@@ -147,6 +164,7 @@ impl CoordinatorRuntime {
         let router = build_router(state);
 
         Ok(Self {
+            recovery,
             tracker,
             repo,
             services,
@@ -275,7 +293,15 @@ impl CoordinatorRuntime {
             tokio::pin!(server);
             tokio::pin!(grace_rx);
 
+            // Nested futures are cancelled with the driver, before pool shutdown.
+            let maintenance = async {
+                if let Some((remote, policy)) = &_runtime.recovery {
+                    remote.maintain(*policy, &tracker).await;
+                }
+                std::future::pending::<()>().await;
+            };
             let outcome = tokio::select! {
+                ()=maintenance=>Err(CoordinatorError::Internal("maintenance stopped".into())),
                 res = &mut server => {
                     ready.store(false, Ordering::Release);
                     tracker.close_admission();

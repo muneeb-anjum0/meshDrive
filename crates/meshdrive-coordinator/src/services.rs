@@ -114,9 +114,9 @@ pub fn compute_request_fingerprint(
 #[derive(Clone)]
 pub struct CoordinatorServices {
     pub(crate) cipher: Option<Arc<crate::crypto::Cipher>>,
-    repo: MetadataRepository,
+    pub(crate) repo: MetadataRepository,
     storage: Arc<dyn PayloadTransport>,
-    tracker: Arc<LifecycleController>,
+    pub(crate) tracker: Arc<LifecycleController>,
     remote_client: RemoteNodeClient,
     storage_mode: StorageMode,
     default_rf: u16,

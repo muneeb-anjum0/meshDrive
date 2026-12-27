@@ -52,6 +52,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/nodes", get(list_nodes).post(enroll_node))
         .route("/nodes/{id}", get(get_node))
         .route("/cluster", get(cluster_summary))
+        .merge(crate::recovery_api::routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_auth_and_ready,
@@ -454,7 +455,7 @@ async fn cluster_summary(State(state): State<AppState>, req: Request) -> Respons
     }
 }
 
-fn req_id_from(req: &Request) -> String {
+pub(crate) fn req_id_from(req: &Request) -> String {
     req.extensions()
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |r| r.0.clone())

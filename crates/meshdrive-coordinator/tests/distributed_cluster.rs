@@ -1366,13 +1366,28 @@ async fn cancel_after_both_receipts_before_manifest_commit() {
 
 #[tokio::test]
 async fn replicated_lost_receipt_wrong_receipt_and_cancelled_put() {
-    proxy_publication(false).await;
+    proxy_publication(false, FaultStage::Upload).await;
 }
 #[tokio::test]
 async fn encrypted_lost_receipt_and_cancelled_publication() {
-    proxy_publication(true).await;
+    proxy_publication(true, FaultStage::Upload).await;
 }
-async fn proxy_publication(secure: bool) {
+#[tokio::test]
+async fn recovery_restart_after_publication_before_acknowledgment() {
+    proxy_publication(true, FaultStage::Repair).await;
+}
+#[tokio::test]
+async fn recovery_shutdown_during_authenticated_scrub() {
+    proxy_publication(true, FaultStage::Scrub).await;
+}
+#[derive(Clone, Copy, PartialEq)]
+enum FaultStage {
+    Upload,
+    Repair,
+    Scrub,
+}
+async fn proxy_publication(secure: bool, stage: FaultStage) {
+    let recovery = stage == FaultStage::Repair;
     use axum::{
         Router,
         body::Bytes,
@@ -1390,6 +1405,15 @@ async fn proxy_publication(secure: bool) {
         coord_remote_config(&dir)
     };
     cfg.default_replication_factor = None;
+    if recovery {
+        cfg.recovery.interval = 1;
+        cfg.recovery.retry = 1;
+        cfg.remote_request_timeout_secs = 10;
+    }
+    if stage == FaultStage::Scrub {
+        cfg.recovery.scrub_interval = 1;
+        cfg.remote_request_timeout_secs = 20;
+    }
     let proxy_tls = meshdrive_protocol::tls::Server::load(cfg.tls.as_ref()).unwrap();
     let scheme = if secure { "https" } else { "http" };
     let mut client = reqwest::Client::builder().no_proxy();
@@ -1399,7 +1423,7 @@ async fn proxy_publication(secure: bool) {
         );
     }
     let client = client.build().unwrap();
-    let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
     let node = async |name: &str| {
         if secure {
             secure_node(
@@ -1435,6 +1459,14 @@ async fn proxy_publication(secure: bool) {
             let client = client.clone();
             let n = fault.load(Ordering::SeqCst);
             async move {
+                if n == 4 && method == Method::POST && uri.path().ends_with("/verify") {
+                    signal.notify_one();
+                    return axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                if n == 3 && method == Method::GET && uri.path().contains("/chunks/") {
+                    signal.notify_one();
+                    std::future::pending::<()>().await;
+                }
                 let response = client
                     .request(method.clone(), format!("{scheme}://{upstream}{uri}"))
                     .headers(headers)
@@ -1471,6 +1503,181 @@ async fn proxy_publication(secure: bool) {
             .await
             .unwrap()
     });
+    if stage == FaultStage::Scrub {
+        let id = rt
+            .services()
+            .ingest_upload("scrub", None, None, None, body5(b"scrub"))
+            .await
+            .unwrap()
+            .0
+            .file_id;
+        let svc = rt.services().clone();
+        let repo = rt.repo().clone();
+        mode.store(3, Ordering::SeqCst);
+        let (tx, rx) = oneshot::channel();
+        let (_, driver) = rt
+            .serve_until("127.0.0.1:0".parse().unwrap(), rx)
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(8), published.notified())
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM scrub_progress WHERE scheduled>0 AND checked=0"
+            )
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+            1
+        );
+        tx.send(()).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), driver)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(svc.verify_file(id).await.is_err());
+        mode.store(0, Ordering::SeqCst);
+        let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+        assert_eq!(
+            rt.services()
+                .cluster_summary()
+                .await
+                .unwrap()
+                .recovery
+                .checked,
+            0
+        );
+        assert_eq!(
+            rt.services()
+                .verify_file(id)
+                .await
+                .unwrap()
+                .replicas
+                .verified,
+            2
+        );
+        proxy.abort();
+        return;
+    }
+    if recovery {
+        // Publish RF2 while A is excluded. Now drain B, making A the only
+        // possible replacement. Interrupt the driver after A fsyncs the PUT.
+        let third = node("third").await;
+        enroll(&rt, &third, "third").await;
+        sqlx::query("UPDATE storage_nodes SET operational_intent='DRAINING' WHERE node_id=?")
+            .bind(a.node_id.to_string())
+            .execute(pool)
+            .await
+            .unwrap();
+        let id = rt
+            .services()
+            .ingest_upload("repair", None, None, None, body5(b"repair"))
+            .await
+            .unwrap()
+            .0
+            .file_id;
+        sqlx::query("UPDATE storage_nodes SET operational_intent=CASE WHEN node_id=? THEN 'DRAINING' ELSE 'ACTIVE' END").bind(b.node_id.to_string()).execute(pool).await.unwrap();
+        mode.store(2, Ordering::SeqCst);
+        let repo = rt.repo().clone();
+        let svc = rt.services().clone();
+        let addr = "127.0.0.1:0".parse().unwrap();
+        let (stop, rx) = oneshot::channel();
+        let (_, driver) = rt.serve_until(addr, rx).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(12), published.notified())
+            .await
+            .unwrap();
+        assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM capacity_reservations JOIN repair_attempts USING(upload_id) WHERE state='WRITING'").fetch_one(repo.pool()).await.unwrap(),1);
+        assert_eq!(svc.verify_file(id).await.unwrap().replicas.verified, 2);
+        stop.send(()).unwrap();
+        driver.await.unwrap().unwrap();
+        assert!(svc.verify_file(id).await.is_err());
+        let rt = CoordinatorRuntime::start(cfg, true).await.unwrap();
+        let repo = rt.repo().clone();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM capacity_reservations WHERE state='UNCERTAIN'"
+            )
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM storage_nodes WHERE operational_intent='DRAINING'"
+            )
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+            1
+        );
+        let svc = rt.services().clone();
+        let (stop, rx) = oneshot::channel();
+        mode.store(4, Ordering::SeqCst);
+        let (_, driver) = rt.serve_until(addr, rx).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), published.notified())
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM repair_jobs WHERE state='BLOCKED')",
+            )
+            .fetch_one(repo.pool())
+            .await
+            .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM capacity_reservations WHERE state='UNCERTAIN'"
+            )
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM durable_replicas")
+                .fetch_one(repo.pool())
+                .await
+                .unwrap(),
+            2
+        );
+        mode.store(0, Ordering::SeqCst);
+        tokio::time::timeout(std::time::Duration::from_secs(12), async {
+            loop {
+                if sqlx::query_scalar::<_, i64>("SELECT count(*) FROM durable_replicas")
+                    .fetch_one(repo.pool())
+                    .await
+                    .unwrap()
+                    == 3
+                {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(svc.verify_file(id).await.unwrap().replicas.verified, 3);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM capacity_reservations")
+                .fetch_one(repo.pool())
+                .await
+                .unwrap(),
+            3
+        );
+        stop.send(()).unwrap();
+        driver.await.unwrap().unwrap();
+        proxy.abort();
+        return;
+    }
     let svc = rt.services();
     let id = svc
         .ingest_upload("lost", None, None, None, body5(b"first"))
@@ -1925,4 +2132,143 @@ async fn plaintext_cluster_refuses_secure_reinterpretation_and_remains_readable(
     assert!(CoordinatorRuntime::start(secure, true).await.is_err());
     let restored = CoordinatorRuntime::start(legacy, true).await.unwrap();
     assert_eq!(read5(&restored, id).await.unwrap(), b"legacy");
+}
+
+#[tokio::test]
+async fn recovery_scrub_rejects_all_bad_sources_then_restores_shared_rf() {
+    use std::time::Duration;
+    let dir = TempDir::new().unwrap();
+    let mut cfg = secure_config(&dir);
+    cfg.recovery.interval = 1;
+    cfg.recovery.scrub_interval = 1;
+    cfg.recovery.retry = 1;
+    let rt = CoordinatorRuntime::start(cfg.clone(), true).await.unwrap();
+    let mut nodes = Vec::new();
+    for name in ["left", "right", "spare"] {
+        let n = secure_node(
+            &dir,
+            name,
+            issue(&dir, name, "IP:127.0.0.1", "serverAuth", "2"),
+        )
+        .await;
+        enroll(&rt, &n, name).await;
+        nodes.push(n);
+    }
+    let svc = rt.services().clone();
+    let high = svc
+        .ingest_upload("high", None, None, None, body5(b"shared"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    let low = svc
+        .ingest_with_rf(Some(1), "low", None, None, None, body5(b"shared"))
+        .await
+        .unwrap()
+        .0
+        .file_id;
+    let repo = rt.repo().clone();
+    let generation = repo.get_committed_file_chunks(high).await.unwrap().1[0]
+        .generation_id
+        .to_string();
+    let paths: Vec<_> = nodes
+        .iter()
+        .map(|n| {
+            n.cfg
+                .storage_root
+                .join("chunks")
+                .join(&generation[..2])
+                .join(format!("{generation}.mchk"))
+        })
+        .collect();
+    let mut existing = paths.iter().filter(|p| p.exists());
+    let a = existing.next().unwrap();
+    let b = existing.next().unwrap();
+    let dest = paths.iter().find(|p| !p.exists()).unwrap();
+    let original = fs::read(a).unwrap();
+    let mut bad = original.clone();
+    bad[36] ^= 1;
+    fs::write(a, &bad).unwrap();
+    fs::write(b, &bad).unwrap();
+    let (stop, rx) = oneshot::channel();
+    let (_, driver) = rt
+        .serve_until("127.0.0.1:0".parse().unwrap(), rx)
+        .await
+        .unwrap();
+    let wait = async |sql: &'static str| {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if sqlx::query_scalar::<_, bool>(sql)
+                    .fetch_one(repo.pool())
+                    .await
+                    .unwrap()
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    wait(
+        "SELECT EXISTS(SELECT 1 FROM repair_jobs WHERE state='BLOCKED' AND last_error='INTEGRITY')",
+    )
+    .await;
+    assert!(!dest.exists());
+    assert_eq!(svc.verify_file(high).await.unwrap().replicas.corrupt, 2);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT rf FROM protection")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+        2
+    );
+    // Fixture-only restoration, simulating offline operator recovery.
+    fs::write(a, &original).unwrap();
+    wait("SELECT EXISTS(SELECT 1 FROM repair_jobs WHERE state='COMPLETED')").await;
+    assert_eq!(fs::read(dest).unwrap(), original);
+    assert_eq!(fs::read(b).unwrap(), bad);
+    assert_eq!(svc.verify_file(low).await.unwrap().replicas.verified, 2);
+    svc.delete_file(high).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT rf FROM protection")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap(),
+        1
+    );
+    let prior = svc.cluster_summary().await.unwrap().recovery.checked;
+    assert!(prior > 0);
+    stop.send(()).unwrap();
+    driver.await.unwrap().unwrap();
+    let restored = CoordinatorRuntime::start(cfg, true).await.unwrap();
+    assert!(
+        restored
+            .services()
+            .cluster_summary()
+            .await
+            .unwrap()
+            .recovery
+            .checked
+            >= prior
+    );
+    assert_eq!(read5(&restored, low).await.unwrap(), b"shared");
+}
+
+#[test]
+fn recovery_policy_rejects_unbounded_or_invalid_work() {
+    let dir = TempDir::new().unwrap();
+    let cfg = secure_config(&dir);
+    for key in [
+        "workers=0",
+        "scrub_workers=5",
+        "outage_grace=999999",
+        "interval=0",
+        "retry=10\nretry_max=2",
+    ] {
+        let mut bad = cfg.clone();
+        bad.recovery = toml::from_str(key).unwrap();
+        assert!(bad.validate(true).is_err());
+    }
 }

@@ -1,6 +1,8 @@
 # Failure Model & Matrix
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Structural shortage and observed damage can trigger immediate evaluation. Ordinary outages require continuous grace. A blocked job with no verified source never fabricates bytes. See [recovery](../architecture/recovery-repair.md).
 
 Invalid keys stop secure startup. TLS failure never retries over HTTP. Envelope authentication failures produce AEAD_FAILED observations. See [secure operation](../security/secure-cluster.md).
 
@@ -31,11 +33,11 @@ See [ADR 0015](../adr/0015-replication.md) for the current contract. The origina
 | **F-15** | Invalid / missing encryption key | Coordinator refuses `/ready` or fails decryption honestly | Data remains encrypted | Restore correct `master.key` | Phase 6, 10 |
 | **F-16** | Stale deletion request arrives late | Targets old `generation_id`; new upload uses distinct `generation_id` | New generation untouched | Generation-aware UUIDs | Phase 7, 11 |
 | **F-17** | Stale write request arrives late | Node checks `PayloadDigest` or tombstone; rejects mismatch with `409` | Immutable chunk preserved | Idempotency + conflict check | Phase 4, 7 |
-| **F-18** | Concurrent repair attempts | `uq_repair_active_gen` prevents duplicate jobs | No redundant traffic | Partial unique index | Phase 7, 11 |
-| **F-19** | Node flapping | `health_grace_secs` delays `OFFLINE` transition | Avoids repair storms | Grace period timer | Phase 7 |
+| **F-18** | Concurrent repair attempts | `one_live_repair` prevents duplicate jobs | No redundant traffic | Partial unique index | Phase 7, 11 |
+| **F-19** | Node flapping | `outage_grace` delays replacement after failed polls | Avoids repair storms | Grace period timer | Phase 7 |
 | **F-20** | Node draining | Excluded from new placements; repair migrates chunks off node | Replicas preserved until migrated | `operational_intent = DRAINING` | Phase 7 |
 | **F-21** | Insufficient replica destinations | Upload fails with `INSUFFICIENT_REPLICAS`; repair stays `PENDING` | No silent RF downgrade | Strict placement check | Phase 5, 7 |
-| **F-22** | Missing final replica | Chunk marked `UNRECOVERABLE`; download returns `503`/`410` | Honest error reported | Repair stops retrying | Phase 7, 11 |
+| **F-22** | Missing final replica | Report no intact recorded source or unavailable observations | Honest error reported | Backoff and reassess | Phase 7, 11 |
 | **F-23** | Restored older metadata backup | Recent files absent; missing generations reported `UNRECOVERABLE` | Documented RPO limitation | Backup discipline | Phase 10 |
 | **F-24** | Browser auth expiration | API returns `401`; UI redirects to login cleanly | No unauthorized access | Session TTL + login flow | Phase 9, 11 |
 | **F-25** | Malformed request / path traversal | API returns `400` (`INVALID_INPUT`) | Filesystem untouched | Input validation | Phase 3, 11 |

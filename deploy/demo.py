@@ -10,7 +10,10 @@ parser.add_argument("--docker", action="store_true")
 parser.add_argument("--cluster", type=Path, help="provision Compose in a new directory and leave it running")
 parser.add_argument("--rf1", action="store_true", help="exercise historical single-copy mode")
 parser.add_argument("--legacy", action="store_true", help="INSECURE plaintext compatibility test")
+parser.add_argument("--recovery",action="store_true",help="exercise secure recovery policy")
 args = parser.parse_args()
+if args.recovery and (args.legacy or args.rf1 or args.cluster):
+    parser.error("--recovery requires an isolated secure cluster")
 secure = not (args.legacy or args.rf1)
 scheme = "https" if secure else "http"
 rf = 1 if args.rf1 else 2
@@ -31,8 +34,13 @@ with ExitStack() as sockets:
         sock.bind(("127.0.0.1", 0))
         ports[name] = sock.getsockname()[1]
 
+# Temporary directory suffixes can contain invalid image separators.
+# Pin every command to this lab to isolate cleanup from ambient projects.
+project = "meshdrive-" + uuid.uuid4().hex
+compose_cmd = ["docker", "compose", "--project-name", project]
+
 def compose(*args):
-    sp.run(["docker", "compose", *args], cwd=root, check=True, timeout=150)
+    sp.run([*compose_cmd, *args], cwd=root, check=True, timeout=150)
 
 def host(n):
     return f"127.0.0.{services.index(n)+1}" if secure else "127.0.0.1"
@@ -76,6 +84,8 @@ default_replication_factor={rf}
 allow_docker_node_endpoints={str(docker).lower()}
 health_poll_interval_secs=1
 '''
+            if args.recovery:
+                config+="chunk_size_bytes=131072\nrecovery={interval=1,scrub_interval=2,outage_grace=3,retry=1,retry_max=4,workers=2}\n"
             (folder / "state/credentials").mkdir(parents=True)
             (folder / "state/admin.token").write_text(admin)
             if secure:
@@ -97,7 +107,7 @@ credential_verifier_file="{base}/verifier"
         (folder / "config.toml").write_text(config)
     if docker:
         shutil.copy("deploy/compose.yaml", root)
-        (root / ".env").write_text(f"OWNER={os.getuid()}:{os.getgid()}\nPORT={ports['c']}\n")
+        (root / ".env").write_text(f"COMPOSE_PROJECT_NAME={project}\nOWNER={os.getuid()}:{os.getgid()}\nPORT={ports['c']}\n")
         for role in ("node", "coordinator"):
             context = root / role
             image = context / "root"
@@ -139,7 +149,7 @@ def stop(names):
                     p.wait()
 
 client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-def call(path, data=None, filename="demo.bin"):
+def call(path, data=None, filename="demo.bin", method=None):
     headers = {"Authorization": "Bearer " + admin}
     if isinstance(data, dict):
         headers["Content-Type"] = "application/json"
@@ -147,7 +157,7 @@ def call(path, data=None, filename="demo.bin"):
     elif data is not None:
         headers["x-file-name"] = filename
     url = f"{scheme}://127.0.0.1:{ports['c']}/api/v1/" + path
-    with client.open(urllib.request.Request(url, data, headers), timeout=90) as response:
+    with client.open(urllib.request.Request(url, data, headers, method=method), timeout=90) as response:
         return response.read() if path.endswith("/download") else json.load(response)
 
 def wait(check):
@@ -160,6 +170,123 @@ def wait(check):
                 raise error
         time.sleep(.2)
     raise RuntimeError("cluster did not converge")
+
+def recovery(path, source, copies, node):
+    def query(sql, params=()):
+        with sqlite3.connect(f"file:{root}/c/state/metadata.db?mode=ro",uri=True) as db:
+            rows = db.execute(sql,params).fetchall()
+        db.close()
+        return rows
+
+    def protection(g):
+        return call("generations/"+g+"/protection")
+
+    def physical(n,g):
+        return next((root/n/"store").rglob(g+".mchk"))
+
+    def confirmed(g,n):
+        return query("SELECT observation FROM durable_replicas WHERE generation_id=? AND node_id=?", (g,ids[n])) == [('VALID',)]
+
+    def service(owner):
+        return next(n for n in ids if ids[n]==owner)
+
+    def reject_retire(n):
+        try:
+            call("nodes/"+ids[n]+"/retire",{})
+        except urllib.error.HTTPError as e:
+            assert e.code==409
+        else:
+            raise AssertionError("unsafe retirement")
+
+    def restart_quota(n, config):
+        stop([n])
+        (root/n/"config.toml").write_text(config)
+        start([n])
+
+    for route in ["repairs","orphans","nodes/"+ids[node]+"/drain"]:
+        try:
+            client.open(f"{scheme}://127.0.0.1:{ports['c']}/api/v1/"+route,timeout=5)
+        except urllib.error.HTTPError as error:
+            assert error.code==401
+        else:
+            raise AssertionError("unprotected maintenance route")
+    assert len(copies)==3 and all(len(x)==2 and len(set(x.values()))==1 for x in copies.values())
+    affected = [g for g in copies if ids[node] in copies[g]]
+    stop([node])
+    wait(lambda: call("cluster")["eligible_nodes"]==2)
+    assert call(path)==source
+    wait(lambda: all(protection(g)["verified"]>=2 for g in affected))
+    wait(lambda: all(any(j["generation_id"]==g and j["state"]=="COMPLETED" for j in call("repairs")) for g in affected))
+    for g in affected:
+        dest=next(n for n in ids if ids[n] not in copies[g])
+        assert confirmed(g,dest) and physical(dest,g).read_bytes()==copies[g][ids[node]]
+    print("outage retrieval and canonical replacements",len(affected),flush=True)
+    start([node])
+    wait(lambda: all(protection(g)["verified"]==3 for g in affected))
+    assert call("cluster")["recovery"]["excess"]>=len(affected)
+    print("returning copies reauthenticated",flush=True)
+
+    # A separate generation has an unused destination. Temporarily constrain
+    # that node's actual quota to its existing managed bytes.
+    small=os.urandom(35000)
+    fid=call("files",small,"repair.bin")["file_id"]
+    g,=query("SELECT generation_id FROM file_chunks WHERE file_id=?",(fid,))[0]
+    owners=[service(n) for n, in query("SELECT node_id FROM durable_replicas WHERE generation_id=?",(g,))]
+    spare=next(n for n in ids if n not in owners)
+    config=(root/spare/"config.toml").read_text()
+    used=sum(p.stat().st_size for p in (root/spare/"store").rglob("*.mchk"))
+    restart_quota(spare,f"quota_bytes={used}\n"+config)
+    wait(lambda: call("nodes/"+ids[spare])["allocatable_bytes"]==0)
+    missing=next(gen for gen in copies if gen not in affected)
+    victim=next(n for n in owners if ids[n] in copies[missing])
+    bad=physical(victim,g)
+    canonical=bad.read_bytes()
+    bad.write_bytes(canonical[:-1]+bytes([canonical[-1]^1]))
+    wait(lambda: any(j["generation_id"]==g and j["last_error"]=="CAPACITY" for j in call("repairs?state=BLOCKED")))
+    assert protection(g)["bad"]==1 and call("files/"+fid+"/download")==small
+    print("scrubber detected corruption, replacement blocked on quota",flush=True)
+    restart_quota(spare,config)
+    wait(lambda: confirmed(g,spare))
+    assert physical(spare,g).read_bytes()==canonical and bad.read_bytes()!=canonical
+    assert call("files/"+fid+"/download")==small
+    print("capacity restored and corrupt replica bypassed",flush=True)
+
+    # Remove one object from the visible namespace without destroying it.
+    hidden=physical(victim,missing)
+    saved=hidden.read_bytes()
+    hidden.rename(hidden.with_suffix(".fixture"))
+    wait(lambda: confirmed(missing,node))
+    assert physical(node,missing).read_bytes()==saved
+    print("missing replica replaced",flush=True)
+
+    # Force a live dependency on victim and exercise reversible draining.
+    other="nodes/"+ids[spare]+"/drain"
+    assert call(other,{})["intent"]=="DRAINING"
+    reject_retire(spare)
+    extra=call("files",small+b"more","drain.bin")["file_id"]
+    new,=query("SELECT generation_id FROM file_chunks WHERE file_id=?",(extra,))[0]
+    assert confirmed(new,victim) and not confirmed(new,spare)
+    assert call(other,method="DELETE")["intent"]=="ACTIVE"
+    assert len(call("orphans?limit=1"))==1 and len(call("repairs?limit=1"))==1
+    assert call("generations/"+new+"/protection",{})["rf"]==2
+    endpoint="nodes/"+ids[victim]
+    reject_retire(victim)
+    assert not call(endpoint+"/drain",{})["safe_to_retire"]
+    assert call(path)==source
+    if docker:
+        stop(["c"])
+    else:
+        coordinator=processes.pop("c")
+        coordinator.kill()
+        coordinator.wait(timeout=10)
+    start(["c"])
+    wait(lambda: call(endpoint+"/drain")["intent"]=="DRAINING")
+    wait(lambda: call(endpoint+"/drain")["safe_to_retire"])
+    assert confirmed(new,spare) and physical(spare,new).read_bytes()==physical(victim,new).read_bytes()
+    assert call(endpoint+"/retire",{})["intent"]=="RETIRED"
+    assert call(path)==source and call("files/"+extra+"/download")==small+b"more"
+    assert call("cluster")["recovery"]["completed"]>=len(affected)+1
+    print("drain, restart, retirement and exact retrieval verified",len(source),hashlib.sha256(source).hexdigest(),flush=True)
 
 def run():
     if not docker:
@@ -175,7 +302,7 @@ def run():
         assert all((root/n/"server.key").stat().st_mode & 0o077 == 0 for n in services)
         assert not any((root/n/"master.key").exists() for n in ids)
         if docker:
-            containers = sp.check_output(["docker","compose","ps","-q"],cwd=root,text=True).split()
+            containers = sp.check_output([*compose_cmd,"ps","-q"],cwd=root,text=True).split()
             assert len(containers) == 4
             for item in json.loads(sp.check_output(["docker","inspect",*containers])):
                 name = item["Config"]["Labels"]["com.docker.compose.service"]
@@ -202,7 +329,7 @@ def run():
     if args.cluster:
         print(f"Healthy cluster at {scheme}://127.0.0.1:{ports['c']} in {root}")
         return
-    source = os.urandom(9 * 1024 * 1024)
+    source = os.urandom(300000 if args.recovery else 9 * 1024 * 1024)
     path = "files/" + call("files", source)["file_id"] + "/download"
     with sqlite3.connect(f"file:{root}/c/state/metadata.db?mode=ro", uri=True) as db:
         rows = db.execute("SELECT node_id,generation_id FROM chunk_replicas WHERE placement_state='CONFIRMED'").fetchall()
@@ -224,6 +351,8 @@ def run():
             assert db.execute("SELECT sum(bytes) FROM capacity_reservations").fetchone()[0] == 2*(len(source)+3*52)
             assert db.execute("SELECT count(*) FROM chunk_generations WHERE payload_format='mdch_xchacha20poly1305_v1'").fetchone()[0]==3
         db.close()
+    if args.recovery:
+        return recovery(path,source,copies,node)
     assert len(copies) == 3
     assert all(len(c) == rf and len(set(c.values())) == 1 for c in copies.values())
     assert call("cluster")["effective_replication_factor"] == rf

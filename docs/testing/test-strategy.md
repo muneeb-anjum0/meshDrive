@@ -1,6 +1,8 @@
 # Testing & Benchmarking Strategy
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Run `cargo test --locked -p meshdrive-coordinator recovery` and both recovery demo commands from the README. The TLS fault test interrupts a replacement between node publication and coordinator confirmation. See [recovery](../architecture/recovery-repair.md).
 
 Run both secure demos, both --legacy demos, --rf1 and cargo audit. Render with `python3 deploy/render_mermaid.py google-chrome /path/to/mermaid.min.js` using Mermaid 11.12.0. See [secure operation](../security/secure-cluster.md).
 

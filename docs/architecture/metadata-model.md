@@ -1,6 +1,8 @@
 # Metadata Database Design (SQLite)
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Migration 0006 adds repair_jobs, repair_attempts, recovery_policy, scrub_progress, drains, the protection view and an outage timestamp. Internal owners share the existing reservation ledger. The client transfer list excludes them. See [recovery](../architecture/recovery-repair.md).
 
 Migration 0005 retains the constrained old columns as legacy_format. Authoritative payload_format on cluster and generations must match. The secure cluster stores a BLAKE3 key_id and rejects a different key at startup. See [secure operation](../security/secure-cluster.md).
 
@@ -10,6 +12,9 @@ Migration 0004 supersedes the single-owner index from 0003. It preserves the pai
 
 ```mermaid
 erDiagram
+    CHUNK_GENERATIONS ||--o{ REPAIR_JOBS : protects
+    REPAIR_JOBS ||--o{ REPAIR_ATTEMPTS : owns
+    UPLOADS ||--o| REPAIR_ATTEMPTS : fences
     STORAGE_NODES ||--|| NODE_HEALTH : has
     STORAGE_NODES ||--o{ CHUNK_REPLICAS : owns
     CHUNKS ||--o{ CHUNK_GENERATIONS : versions

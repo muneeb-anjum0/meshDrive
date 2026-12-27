@@ -1,6 +1,23 @@
 # Client REST API Specification (`/api/v1/`)
 
-## Phase 6 implementation
+## Phase 7 recovery API
+
+All paths below are relative to `/api/v1` and require the admin bearer over HTTPS. Development clusters reject maintenance operations. Responses contain observations and can change between requests. Job times are Unix seconds. GET lists return JSON arrays. Use the last job_id or cursor as the next `after` value. The default limit is 32, maximum 100.
+
+| Method and path | Meaning |
+|---|---|
+| `GET /repairs?state=BLOCKED&after=0&limit=32` | Filter by optional uppercase state. Inspect job_id, generation_id, priority, reason, state, attempts, created, due, finished and safe last_error. |
+| `GET /generations/{id}/protection` | Inspect live RF, historical receipts, structural owners, available, verified, readable, bad, invalid, unknown, prolonged and draining counts. blocked indicates an open blocked job. |
+| `POST /generations/{id}/protection` | Re-evaluate recorded evidence and prioritize that generation for the next scrub. Returns current observations. |
+| `GET /nodes/{id}/drain` | Intent, remaining dependencies, outstanding writes and safe_to_retire. Interpret safety only for DRAINING nodes. |
+| `POST /nodes/{id}/drain` | Move ACTIVE to DRAINING. Reads continue. |
+| `DELETE /nodes/{id}/drain` | Cancel a drain and restore ACTIVE intent. |
+| `POST /nodes/{id}/retire` | Recheck the drain and change to RETIRED. Invalid or unsafe transitions return 409. |
+| `GET /orphans?after=0&limit=32` | Page through recorded placement classifications. No deletion authority or filesystem listing. |
+
+Generation health is UNREFERENCED, PROTECTED, READABLE_DEGRADED, NO_INTACT_RECORDED_SOURCE, UNAVAILABLE or NO_VERIFIED_SOURCE. The no-intact-source classification concerns observed recorded copies only. A missing object can reappear. The coordinator cannot establish permanent loss of offline media. The cluster response adds `recovery` with pending, running, retry_wait, blocked, completed, draining, degraded, excess, reserved_bytes, last_scrub and checked. Excess counts generations with more currently verified active copies than required. See [recovery semantics](../architecture/recovery-repair.md).
+
+## File and cluster API
 
 Secure clients verify the coordinator certificate and use HTTPS with the admin bearer. Verification includes replicas.authentication_failed for failed authenticated decodes. See [secure operation](../security/secure-cluster.md).
 

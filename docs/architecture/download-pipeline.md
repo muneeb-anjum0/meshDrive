@@ -1,6 +1,8 @@
 # Download Pipeline
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Reads can use draining owners and exclude retired identities. A failed integrity check can trigger independent background repair. See [recovery](../architecture/recovery-repair.md).
 
 An invalid tag excludes that replica. The next recorded owner may still supply the chunk. See [secure operation](../security/secure-cluster.md).
 

@@ -618,7 +618,8 @@ async fn bounded_json<T: serde::de::DeserializeOwned>(
 pub(crate) struct RemoteAdapter {
     pub cipher: Option<std::sync::Arc<crate::crypto::Cipher>>,
     pub stripes: Vec<tokio::sync::Mutex<()>>,
-    pub permits: tokio::sync::Semaphore,
+    pub permits: std::sync::Arc<tokio::sync::Semaphore>,
+    pub tracker: std::sync::Arc<crate::lock::LifecycleController>,
     pub stale_secs: u64,
     pub repo: crate::metadata::MetadataRepository,
     pub client: RemoteNodeClient,

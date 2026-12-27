@@ -20,4 +20,5 @@ pub use error::CoordinatorError;
 pub use startup::CoordinatorRuntime;
 
 pub mod crypto;
+mod recovery_api;
 pub mod replication;

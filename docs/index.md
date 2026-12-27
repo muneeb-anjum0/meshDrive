@@ -1,5 +1,7 @@
 # MeshDrive Documentation Index
 
+[Recovery operations](architecture/recovery-repair.md) · [ADR 0017](adr/0017-automatic-recovery.md) · [Phase 7 report](phases/phase-07-report.md)
+
 [Secure operation](security/secure-cluster.md) · [ADR 0016](adr/0016-authenticated-storage.md) · [Phase 6 evidence](phases/phase-06-report.md)
 
 [Phase 5 report](phases/phase-05-report.md) · [Replication decision](adr/0015-replication.md) · [Phase 4 verification](phases/phase-04-report.md) · [Remote storage decision](adr/0014-remote-storage.md) · [Cluster setup](deployment/deployment-model.md)

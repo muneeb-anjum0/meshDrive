@@ -65,6 +65,9 @@ impl StorageMode {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorConfig {
+    /// Automated secure remote maintenance.
+    #[serde(default)]
+    pub recovery: RecoveryPolicy,
     /// Directory for SQLite metadata, `coordinator.lock`, and `admin.token`.
     pub state_dir: PathBuf,
     /// Directory for local immutable payload storage.
@@ -220,6 +223,7 @@ impl CoordinatorConfig {
             health_poll_interval_secs: DEFAULT_HEALTH_POLL_INTERVAL_SECS,
             health_failure_threshold: DEFAULT_HEALTH_FAILURE_THRESHOLD,
             remote_request_timeout_secs: DEFAULT_REMOTE_REQUEST_TIMEOUT_SECS,
+            recovery: RecoveryPolicy::default(),
             health_stale_after_secs: DEFAULT_HEALTH_STALE_AFTER_SECS,
             log_level: LogLevel::Info,
         }
@@ -237,6 +241,7 @@ impl CoordinatorConfig {
     ///
     /// When `allow_small_test_chunks` is `false`, production chunk-size bounds apply.
     pub fn validate(&self, allow_small_test_chunks: bool) -> Result<ChunkSize, CoordinatorError> {
+        self.recovery.validate()?;
         if self.storage_mode == StorageMode::LocalDevelopment
             && self
                 .default_replication_factor
@@ -322,5 +327,60 @@ impl CoordinatorConfig {
             ChunkSize::new(self.chunk_size_bytes)?
         };
         Ok(chunk_size)
+    }
+}
+
+/// Bounded secure-cluster maintenance policy, all times in seconds.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RecoveryPolicy {
+    /// Continuous outage before automatic replacement.
+    pub outage_grace: u64,
+    /// Delay between recovery scans.
+    pub interval: u64,
+    /// Delay between scrub batches.
+    pub scrub_interval: u64,
+    /// Maximum concurrent repair generations.
+    pub workers: usize,
+    /// Maximum concurrent scrub generations.
+    pub scrub_workers: usize,
+    /// Initial retry delay.
+    pub retry: u64,
+    /// Maximum retry delay.
+    pub retry_max: u64,
+}
+impl Default for RecoveryPolicy {
+    fn default() -> Self {
+        Self {
+            outage_grace: 300,
+            interval: 5,
+            scrub_interval: 60,
+            workers: 1,
+            scrub_workers: 1,
+            retry: 10,
+            retry_max: 3600,
+        }
+    }
+}
+impl RecoveryPolicy {
+    fn validate(self) -> Result<(), CoordinatorError> {
+        if !(1..=4).contains(&self.workers)
+            || !(1..=4).contains(&self.scrub_workers)
+            || self.retry > self.retry_max
+            || self.outage_grace > 604800
+            || [
+                self.interval,
+                self.scrub_interval,
+                self.retry,
+                self.retry_max,
+            ]
+            .iter()
+            .any(|v| !(1..=86400).contains(v))
+        {
+            return Err(CoordinatorError::InvalidInput(
+                "invalid recovery policy".into(),
+            ));
+        }
+        Ok(())
     }
 }

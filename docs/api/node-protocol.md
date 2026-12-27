@@ -1,6 +1,8 @@
 # Internal Storage-Node Protocol (`/internal/v1/`)
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+Repair uses the same authenticated GET and immutable PUT paths, without a delete or overwrite path. See [recovery](../architecture/recovery-repair.md).
 
 Secure nodes require TLS 1.3, a dedicated bearer verifier and the encrypted format. Physical checks cover the whole MDCH envelope. Only the coordinator checks the tag. See [secure operation](../security/secure-cluster.md).
 

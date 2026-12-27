@@ -54,9 +54,37 @@ mesh_request "$base/cluster"
 docker compose start node1
 ```
 
+## Automatic recovery
+
+A successful download during an outage only tells you that one copy was readable. In an encrypted cluster the coordinator also looks for generations that need replacements. It waits five minutes by default for a failed node to return. A confirmed missing or corrupt copy can trigger work sooner. A background scrubber checks stored chunks even when nobody is downloading them.
+
+The repair worker authenticates a complete recorded source, reserves capacity on an eligible node and copies the original encrypted bytes. It checks the destination again before confirming the replacement. When a node comes back, MeshDrive checks its copies and keeps any extras.
+
+Run the short recovery scenario from the checkout after building. It uses a three-second outage grace period, a small chunk size and disposable storage.
+
+```bash
+python3 deploy/demo.py --recovery
+python3 deploy/demo.py --docker --recovery
+```
+
+Each run stops an owner, checks downloads, compares physical ciphertext and damages a separate copy. It lowers the spare node's actual quota to show a blocked job, restores capacity and checks that repair resumes. It also tests missing data, drain cancellation, coordinator restart and retirement.
+
+In the persistent lab, use the `mesh_request` helper above to inspect recovery. Use a registered UUID for `node_id`.
+
+```bash
+mesh_request "$base/nodes"
+mesh_request "$base/repairs?limit=20"
+mesh_request "$base/repairs?state=BLOCKED"
+mesh_request "$base/cluster"
+```
+
+To take a node out of service, keep it running while it drains. Start a drain with `mesh_request -X POST "$base/nodes/$node_id/drain"`. Check progress with `mesh_request "$base/nodes/$node_id/drain"`. Cancel with `-X DELETE` on that endpoint or, once `safe_to_retire` is true, explicitly request `-X POST` on `"$base/nodes/$node_id/retire"`. Retirement rechecks protection and removes the node from future reads and writes. Its disk contents remain.
+
+Repair needs the key, coordinator metadata, a valid source and another eligible destination. A node that already holds damaged immutable bytes cannot be used to overwrite them. See [recovery policy and limits](docs/architecture/recovery-repair.md), [API fields](docs/api/client-api.md) and [Phase 7 evidence](docs/phases/phase-07-report.md).
+
 ## Replication and placement
 
-Remote uploads default to two copies per chunk. Set `default_replication_factor` in coordinator TOML or send `X-Replication-Factor: 3` for a specific upload. Remote RF ranges from 1 to 5. Local mode and files created before this upgrade retain RF1. An empty file requires no placement.
+Remote uploads default to two copies per chunk. Set `default_replication_factor` in coordinator TOML or send `X-Replication-Factor: 3` for a specific upload. Remote RF ranges from 1 to 5. Local mode and historical single-copy files retain RF1. Existing replicated files keep their recorded RF. An empty file requires no placement.
 
 The coordinator chooses fresh healthy active nodes with room for the entire encoded chunk. It prefers a new known failure domain, then more remaining capacity, then the lowest node ID. A SQLite transaction reserves space before parallel writes. Nodes still enforce their own quotas. An uncertain write stays charged. Each new manifest requires enough distinct verified copies or the upload fails.
 
@@ -68,6 +96,9 @@ An upload can reuse checked copies or extend an existing generation with matchin
 flowchart LR
     Client -->|TLS and admin bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
+    Coordinator --> Maintenance[Scrub and repair workers]
+    Maintenance --> SQLite
+    Maintenance -->|Authenticated copy over TLS| B
     Coordinator -->|TLS and sealed generation X| A[Node A]
     Coordinator -->|TLS and sealed generation X| B[Node B]
     Coordinator -->|TLS and other sealed chunks| C[Node C]
@@ -157,6 +188,8 @@ cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 ```
 
 ## Implemented Coordinator Endpoints
+
+- Secure admin recovery routes under `/api/v1` include `/repairs`, `/orphans`, `/generations/{id}/protection` and the node drain and retirement endpoints.
 - Admin-only `GET /api/v1/cluster`, `GET /api/v1/nodes`, `POST /api/v1/nodes` and `GET /api/v1/nodes/{id}`
 
 - `GET /health` and `GET /ready` (public liveness and readiness probes)
@@ -169,9 +202,9 @@ cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 
 ## Roadmap
 
-Phases 0 through 6 cover the design, local storage, coordinator, authenticated nodes replication and encryption. Recovery is planned next. CLI, web, hardening, failure tests, benchmarking and packaging follow. There is one coordinator and no automatic repair.
+Phases 0 through 7 cover the design, local engine, coordinator, authenticated nodes, replication, encryption and automated recovery. The CLI is next. Web, hardening, failure tests, benchmarking and packaging follow.
 
-## Future architecture (Phases 7–13)
+## Future architecture (Phases 8–13)
 
 ```mermaid
 flowchart TB
@@ -198,7 +231,7 @@ Use an isolated network and synchronize the host clocks. A poll rejects observat
 
 - Only explicit `development_mode = true` supports plaintext HTTP and `MDDEV01`. Run `python3 deploy/demo.py --legacy` or add `--docker` for old RF2 tests. Use disposable data on an isolated host. RF1 has no redundancy. Migrate by verified export and re-upload into a separate secure cluster.
 - File equality, sizes and access patterns can leak. An administrator with coordinator access can recover plaintext. A malicious node can withhold or discard replicas.
-- Deletion is logical. There is no automatic repair, physical collection, key rotation or coordinator failover.
+- Deletion is logical. There is no automatic physical collection, key rotation or coordinator failover.
 
 ## Docs
 

@@ -232,6 +232,7 @@ impl MetadataRepository {
         let _gate = self.write_gate.lock().await;
         let mut tx = self.pool.begin().await?;
 
+        sqlx::query("UPDATE repair_jobs SET state='RETRY_WAIT',claim=NULL,due=unixepoch(),last_error='INTERRUPTED' WHERE state='RUNNING'").execute(&mut *tx).await?;
         let aborted_uploads = sqlx::query(
             "UPDATE uploads
              SET state = 'ABORTED',
@@ -766,7 +767,7 @@ impl MetadataRepository {
             ));
         }
 
-        let missing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM upload_chunks c JOIN uploads u USING(upload_id) WHERE c.upload_id=? AND (SELECT storage_mode FROM cluster_settings WHERE id=1)='remote_cluster' AND (SELECT count(*) FROM upload_evidence e JOIN durable_replicas r USING(generation_id,node_id) WHERE e.upload_id=c.upload_id AND e.generation_id=c.generation_id AND r.observation='VALID')<u.requested_rf)").bind(upload_id.to_string()).fetch_one(&mut *tx).await?;
+        let missing:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM upload_chunks c JOIN uploads u USING(upload_id) WHERE c.upload_id=? AND (SELECT storage_mode FROM cluster_settings WHERE id=1)='remote_cluster' AND (SELECT count(*) FROM upload_evidence e JOIN durable_replicas r USING(generation_id,node_id) JOIN storage_nodes n USING(node_id) WHERE n.operational_intent='ACTIVE' AND e.upload_id=c.upload_id AND e.generation_id=c.generation_id AND r.observation='VALID')<u.requested_rf)").bind(upload_id.to_string()).fetch_one(&mut *tx).await?;
         if missing {
             return Err(CoordinatorError::InsufficientReplicas);
         }
@@ -1120,7 +1121,7 @@ impl MetadataRepository {
         &self,
         upload_id: UploadId,
     ) -> Result<UploadStatus, CoordinatorError> {
-        let row = sqlx::query("SELECT * FROM uploads WHERE upload_id = ?")
+        let row = sqlx::query("SELECT * FROM uploads WHERE upload_id = ? AND NOT EXISTS(SELECT 1 FROM repair_attempts a WHERE a.upload_id=uploads.upload_id)")
             .bind(upload_id.to_string())
             .fetch_optional(&self.pool)
             .await?
@@ -1134,12 +1135,12 @@ impl MetadataRepository {
         limit: u32,
         offset: u32,
     ) -> Result<TransferListResponse, CoordinatorError> {
-        let total_i64: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM uploads")
+        let total_i64: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM uploads WHERE NOT EXISTS(SELECT 1 FROM repair_attempts a WHERE a.upload_id=uploads.upload_id)")
             .fetch_one(&self.pool)
             .await?;
 
         let rows = sqlx::query(
-            "SELECT * FROM uploads ORDER BY created_at DESC, upload_id ASC LIMIT ? OFFSET ?",
+            "SELECT * FROM uploads WHERE NOT EXISTS(SELECT 1 FROM repair_attempts a WHERE a.upload_id=uploads.upload_id) ORDER BY created_at DESC, upload_id ASC LIMIT ? OFFSET ?",
         )
         .bind(i64::from(limit))
         .bind(i64::from(offset))
@@ -1474,6 +1475,7 @@ impl MetadataRepository {
         .await?;
 
         Ok(meshdrive_protocol::ClusterSummaryResponse {
+            recovery: self.recovery_summary().await?,
             storage_mode: mode.as_str().to_owned(),
             total_nodes: u64::try_from(total_i64).unwrap_or(0),
             eligible_nodes: u64::try_from(eligible_i64).unwrap_or(0),

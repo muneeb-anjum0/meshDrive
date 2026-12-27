@@ -108,7 +108,7 @@ flowchart TD
   Auth -->|Yes| Send[Verified chunk subject to final file check]
 ```
 
-Discard incomplete downloads even after an HTTP success status. Earlier verified chunks can already have streamed. Explicit verification checks all owners. A failed authenticated decode counts separately in file verification and as corrupt in cluster totals. Reading a good replica does not repair another one.
+Discard incomplete downloads even after an HTTP success status. Earlier verified chunks can already have streamed. Explicit verification checks all owners. A failed authenticated decode counts separately in file verification and as corrupt in cluster totals. A separate [recovery worker](../architecture/recovery-repair.md) can use a good copy to restore protection elsewhere.
 
 ## Compatibility and recovery
 

@@ -1,6 +1,8 @@
 # System Architecture Overview
 
-## Phase 6 implementation
+## Phase 7 implementation
+
+The secure serving driver owns repair and scrub futures. Both reuse authenticated transport and the placement ledger. See [recovery](../architecture/recovery-repair.md).
 
 The coordinator alone holds the data key. Nodes receive opaque MDCH envelopes over TLS 1.3. See [secure operation](../security/secure-cluster.md).
 
