@@ -175,11 +175,30 @@ async fn evidence(
 }
 
 impl RemoteAdapter {
+    // An owner snapshot may precede retirement. Read identity and intent together
+    // so a retired owner is distinguishable from broken placement metadata.
+    async fn route(&self, node: NodeId) -> Result<Option<(String, String)>, Error> {
+        let (intent, version, url, path) = sqlx::query_as::<_, (String, i64, String, String)>(
+            "SELECT operational_intent,protocol_version,endpoint_url,outbound_credential_ref
+             FROM storage_nodes WHERE node_id=?",
+        )
+        .bind(node.to_string())
+        .fetch_optional(self.repo.pool())
+        .await?
+        .ok_or_else(|| Error::IntegrityFailure("replica references absent node".into()))?;
+        match (intent.as_str(), version) {
+            ("RETIRED", _) => Ok(None),
+            ("ACTIVE" | "DRAINING", 1) => Ok(Some((url, path))),
+            _ => Err(Error::IntegrityFailure(
+                "invalid replica owner intent or protocol".into(),
+            )),
+        }
+    }
     async fn target(
         &self,
         node: NodeId,
+        (endpoint, path): (String, String),
     ) -> Result<(RemoteNodeClient, String, SecretString), Error> {
-        let (endpoint,path):(String,String)=sqlx::query_as("SELECT endpoint_url,outbound_credential_ref FROM storage_nodes WHERE node_id=? AND protocol_version=1 AND operational_intent!='RETIRED'").bind(node.to_string()).fetch_one(self.repo.pool()).await?;
         if self.credentials.join(node.to_string()) != std::path::Path::new(&path) {
             return Err(Error::IntegrityFailure(
                 "invalid credential reference".into(),
@@ -201,7 +220,8 @@ impl RemoteAdapter {
         read_back: bool,
     ) -> Result<bool, Error> {
         let permit = self.permits.acquire().await.map_err(|_| conflict())?;
-        let target = self.target(a.node).await;
+        let route = self.route(a.node).await?.ok_or_else(conflict)?;
+        let target = self.target(a.node, route).await;
         self.repo.transition(&a, "WRITING").await?;
         let ok = match target {
             Ok((client, url, token)) => client
@@ -243,7 +263,11 @@ impl RemoteAdapter {
             .acquire_owned()
             .await
             .map_err(|_| conflict())?;
-        let mut result = match self.target(node).await {
+        let Some(route) = self.route(node).await? else {
+            checks.unknown += 1;
+            return Ok(None);
+        };
+        let mut result = match self.target(node, route).await {
             Ok((client, url, token)) => client.get_chunk(&url, &token, p.id, p.len, p.digest).await,
             Err(e) => Err(e),
         };
@@ -628,6 +652,61 @@ mod tests {
                 digest: hash_payload(&bytes),
             },
         )
+    }
+    #[tokio::test]
+    async fn retirement_between_selection_and_dispatch_preserves_evidence() {
+        use std::{sync::Arc, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, node) = fixture(&dir).await;
+        let (upload, p) = claim(&repo).await;
+        let attempt = repo.reserve(upload, p, 1, 60).await.unwrap().pop().unwrap();
+        repo.transition(&attempt, "WRITING").await.unwrap();
+        repo.transition(&attempt, "CONFIRMED").await.unwrap();
+        sqlx::query("UPDATE chunk_generations SET payload_digest=?,payload_length=100")
+            .bind(p.digest.to_string())
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE storage_nodes SET operational_intent='DRAINING'")
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        let remote = RemoteAdapter {
+            cipher: None,
+            stripes: vec![],
+            permits: Arc::new(tokio::sync::Semaphore::new(1)),
+            tracker: crate::lock::LifecycleController::new_for_tests(),
+            stale_secs: 60,
+            repo: repo.clone(),
+            client: RemoteNodeClient::new(Duration::from_secs(1), 1024).unwrap(),
+            allow_docker: false,
+            credentials: dir.path().into(),
+        };
+        // Force exactly the interleaving between the two independent SELECTs.
+        let selected = remote.owners(p).await.unwrap();
+        assert_eq!(selected, [node]);
+        sqlx::query("UPDATE storage_nodes SET operational_intent='RETIRED'")
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        let mut checks = ReplicaChecks::default();
+        assert!(
+            remote
+                .read_one(p, selected[0], None, &mut checks)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let evidence: String = sqlx::query_scalar("SELECT observation FROM chunk_replicas")
+            .fetch_one(repo.pool())
+            .await
+            .unwrap();
+        assert_eq!(evidence, "VALID");
+        assert_eq!(checks.unknown, 1);
+        assert!(matches!(
+            remote.read_one(p, NodeId::new(), None, &mut checks).await,
+            Err(Error::IntegrityFailure(_))
+        ));
     }
     async fn balance(repo: &MetadataRepository) -> (i64, i64) {
         sqlx::query_as("SELECT allocatable_bytes,capacity_epoch FROM node_health")

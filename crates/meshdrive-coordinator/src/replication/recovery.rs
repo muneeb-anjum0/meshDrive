@@ -163,7 +163,7 @@ impl MetadataRepository {
         };
         if sqlx::query("UPDATE repair_jobs SET state=?,finished=CASE WHEN ? THEN unixepoch() END,claim=NULL,last_error=?,due=unixepoch()+? WHERE job_id=? AND state='RUNNING' AND claim=?")
  .bind(state).bind(done).bind(if done{None}else{error}).bind(delay(policy,c.attempts)).bind(c.job).bind(c.owner.to_string()).execute(&mut *tx).await?.rows_affected()!=1{return Err(conflict());}
-        sqlx::query(
+        let changed = sqlx::query(
             "UPDATE uploads SET state=?,updated_at=? WHERE upload_id=? AND state='RECEIVING'",
         )
         .bind(if state == "COMPLETED" {
@@ -174,7 +174,14 @@ impl MetadataRepository {
         .bind(chrono::Utc::now().to_rfc3339())
         .bind(c.owner.to_string())
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+        // The claim and its receiving ledger owner must close together.
+        if changed != 1 {
+            return Err(Error::IntegrityFailure(
+                "running repair lost its receiving owner".into(),
+            ));
+        }
         tx.commit().await?;
         Ok(())
     }
@@ -202,7 +209,10 @@ impl RemoteAdapter {
             let node = parse_node(n.clone())?;
             // A GET can observe a newly linked file before its directory
             // sync. Require the node's durable verification and local AEAD.
-            let durable = match self.target(node).await {
+            let route = self.route(node).await?.ok_or_else(|| {
+                Error::IntegrityFailure("retired node has an unresolved write".into())
+            })?;
+            let durable = match self.target(node, route).await {
                 Ok((client, url, token)) => client
                     .verify_chunk(&url, &token, p.id, p.len, p.digest)
                     .await
@@ -520,6 +530,26 @@ mod tests {
         let n:i64=sqlx::query_scalar("SELECT count(*) FROM scrub_progress WHERE generation_id<=(SELECT cursor FROM recovery_policy)").fetch_one(r.pool()).await.unwrap();
         assert_eq!(n, 32);
     }
+    #[tokio::test]
+    async fn stale_repair_upload_rolls_back_job_completion() {
+        let (_dir, repo, _) = fixture().await;
+        let claim = repo.claim_repair().await.unwrap().unwrap();
+        // Inject a terminal ledger owner without releasing the job claim.
+        sqlx::query("UPDATE uploads SET state='ABORTED' WHERE upload_id=?")
+            .bind(claim.owner.to_string())
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        assert!(
+            repo.finish_repair(&claim, RecoveryPolicy::default(), Some("CAPACITY"))
+                .await
+                .is_err()
+        );
+        assert_eq!(state(&repo).await, "RUNNING");
+        repo.detect().await.unwrap();
+        assert_eq!(state(&repo).await, "RETRY_WAIT");
+    }
+
     #[tokio::test]
     async fn concurrent_claim_and_restart_fence_old_worker() {
         let (_d, r, p) = fixture().await;

@@ -598,6 +598,16 @@ with tempfile.TemporaryDirectory(prefix="meshdrive-") as tmp:
     try:
         prepare()
         run()
+        with sqlite3.connect(
+            f"file:{root}/c/state/metadata.db?mode=ro",
+            uri=True,
+        ) as db:
+            integrity = db.execute("PRAGMA integrity_check").fetchall()
+            violations = db.execute("PRAGMA foreign_key_check").fetchall()
+            assert integrity == [("ok",)], integrity
+            assert not violations, violations
+        db.close()
+        print("SQLite integrity and foreign-key checks passed")
     finally:
         if docker and (root/"compose.yaml").exists():
             compose("down", "--rmi", "local")
