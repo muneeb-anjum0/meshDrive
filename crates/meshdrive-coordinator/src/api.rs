@@ -175,12 +175,11 @@ async fn upload_file(
             }
         }
     }
-    let raw_name = match headers.get("x-file-name").and_then(|v| v.to_str().ok()) {
-        Some(n) => n.to_owned(),
-        None => {
-            return CoordinatorError::InvalidInput("missing X-File-Name header".to_owned())
-                .into_response_with_id(&req_id);
-        }
+    let Some(raw_name) = upload_name(&headers) else {
+        return CoordinatorError::InvalidInput(
+            "expected one valid X-File-Name or X-File-Name-Hex".into(),
+        )
+        .into_response_with_id(&req_id);
     };
 
     let idempotency_key = match headers.get("idempotency-key") {
@@ -459,4 +458,44 @@ pub(crate) fn req_id_from(req: &Request) -> String {
     req.extensions()
         .get::<RequestId>()
         .map_or_else(|| "unknown".to_owned(), |r| r.0.clone())
+}
+
+// UTF-8 filenames travel as ASCII hex. Both forms use the same service validator.
+fn upload_name(headers: &HeaderMap) -> Option<String> {
+    let mut names = headers
+        .get_all("x-file-name")
+        .iter()
+        .chain(headers.get_all("x-file-name-hex").iter());
+    let raw = names.next()?.to_str().ok()?;
+    if names.next().is_some() {
+        return None;
+    }
+    if headers.contains_key("x-file-name") {
+        return Some(raw.to_owned());
+    }
+    if raw.len() > 510
+        || !raw.len().is_multiple_of(2)
+        || !raw.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let bytes = (0..raw.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&raw[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+#[test]
+fn utf8_name_has_exactly_one_encoding() {
+    let mut headers = HeaderMap::new();
+    for invalid in ["ff", "1", "0g", "+1"] {
+        headers.insert("x-file-name-hex", HeaderValue::from_static(invalid));
+        assert!(upload_name(&headers).is_none());
+    }
+    headers.insert("x-file-name-hex", HeaderValue::from_static("c3a9"));
+    assert_eq!(upload_name(&headers).as_deref(), Some("é"));
+    headers.append("x-file-name", HeaderValue::from_static("other"));
+    assert!(upload_name(&headers).is_none());
 }

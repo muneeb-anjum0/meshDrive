@@ -1,5 +1,9 @@
 # System Architecture Overview
 
+## Phase 8 implementation
+
+The [Rust client and CLI](client.md) access the secure coordinator through its versioned HTTP API. The browser interface remains planned.
+
 ## Phase 7 implementation
 
 The secure serving driver owns repair and scrub futures. Both reuse authenticated transport and the placement ledger. See [recovery](../architecture/recovery-repair.md).

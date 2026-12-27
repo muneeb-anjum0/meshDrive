@@ -11,7 +11,10 @@ parser.add_argument("--cluster", type=Path, help="provision Compose in a new dir
 parser.add_argument("--rf1", action="store_true", help="exercise historical single-copy mode")
 parser.add_argument("--legacy", action="store_true", help="INSECURE plaintext compatibility test")
 parser.add_argument("--recovery",action="store_true",help="exercise secure recovery policy")
+parser.add_argument("--cli", action="store_true", help="exercise the secure CLI and recovery")
 args = parser.parse_args()
+if args.cli:
+    args.recovery = True
 if args.recovery and (args.legacy or args.rf1 or args.cluster):
     parser.error("--recovery requires an isolated secure cluster")
 secure = not (args.legacy or args.rf1)
@@ -288,12 +291,138 @@ def recovery(path, source, copies, node):
     assert call("cluster")["recovery"]["completed"]>=len(affected)+1
     print("drain, restart, retirement and exact retrieval verified",len(source),hashlib.sha256(source).hexdigest(),flush=True)
 
+def cli(*args, code=0):
+    result = sp.run([*command, "--json", *args], capture_output=True, timeout=120,
+                    stdin=sp.DEVNULL)
+    assert admin.encode() not in result.stdout + result.stderr
+    assert result.returncode == code, (args, result.returncode, result.stderr)
+    if code:
+        assert not result.stdout
+        return json.loads(result.stderr)
+    assert not result.stderr
+    return json.loads(result.stdout)
+
+
+def exercise_cli():
+    from cli_roundtrip import roundtrip
+    assert cli("doctor")["authenticated"]
+    assert cli("status")["cluster"]["eligible_nodes"] == 3
+    assert len(cli("nodes", "list")["nodes"]) == 3
+    assert not cli("ls")["files"]
+    source = root / "café & + #.bin"
+    data = os.urandom(300000)
+    source.write_bytes(data)
+    fid = roundtrip(command, source, root/"initial")
+    print("CLI RF2", fid, len(data), hashlib.sha256(data).hexdigest(), flush=True)
+    assert cli("ls", "--limit", "1")["files"][0]["file_id"] == fid
+    assert cli("search", "é & + #")["files"][0]["name"] == source.name
+    entries = cli("inspect", fid, "--manifest")["manifest_entries"]
+    assert len(entries) == 3
+    cli("rename", fid, "renamed λ")
+    assert cli("inspect", fid)["file"]["name"] == "renamed λ"
+    duplicate = cli("upload", source)["file_id"]
+    assert cli("inspect", duplicate, "--manifest")["manifest_entries"] == entries
+    assert cli("status")["cluster"]["replication"]["generations"] == 3
+    failed = cli("upload", source, "--name", "rf5", "--replicas", "5", code=1)
+    assert failed["error"] == "insufficient_capacity", failed
+    cli("upload", source, "--replicas", "6", code=2)
+    cli("upload", root/"absent", code=6)
+    cli("upload", root, "--name", "directory", code=6)
+    cli("rm", fid, code=2)
+    cli("download", str(uuid.uuid4()), code=1)
+    generation = entries[0]["generation_id"]
+    cli("repairs", "evaluate", generation)
+    owners = [row["node_id"] for row in cli("repairs", "orphans")
+              if row["generation_id"] == generation]
+    assert len(owners) == 2
+    victim = next(n for n in ids if ids[n] in owners)
+    spare = next(n for n in ids if ids[n] not in owners)
+    node = ids[victim]
+    assert cli("nodes", "inspect", node)["node_id"] == node
+    cli("nodes", "retire", node, code=2)
+    cli("nodes", "retire", node, "--yes", code=1)
+    stop([victim])
+    wait(lambda: call("cluster")["eligible_nodes"] == 2)
+    cli("download", fid, "--output", root/"outage")
+    assert (root/"outage").read_bytes() == data
+    def replacements():
+        return [j for j in cli("repairs", "list", "--state", "COMPLETED")
+                if j["generation_id"] == generation]
+    wait(replacements)
+    detail = cli("repairs", "inspect", str(replacements()[0]["job_id"]))
+    assert detail["destination"] == ids[spare] and detail["source"] in owners, detail
+    assert cli("repairs", "protection", generation)["verified"] >= 2
+    print("CLI verified outage retrieval and automatic replacement", flush=True)
+    start([victim])
+    wait(lambda: call("cluster")["eligible_nodes"] == 3)
+    stop(["c"])
+    start(["c"])
+    wait(lambda: call("cluster")["eligible_nodes"] == 3)
+    cli("download", fid, "--output", root/"restart")
+    assert (root/"restart").read_bytes() == data
+    uploads = cli("transfers", "list")["transfers"]
+    assert all(t["target_file_name"] in [source.name, "rf5"] for t in uploads)
+    assert cli("transfers", "inspect", uploads[0]["upload_id"]) == uploads[0]
+    cli("nodes", "drain", node)
+    assert cli("nodes", "cancel-drain", node)["intent"] == "ACTIVE"
+    # Constrain the spare for a fresh generation, observe a blocked drain.
+    small = root/"small"
+    small.write_bytes(os.urandom(8192))
+    extra = cli("upload", small)["file_id"]
+    g = cli("inspect", extra, "--manifest")["manifest_entries"][0]["generation_id"]
+    owners = [r["node_id"] for r in cli("repairs", "orphans") if r["generation_id"] == g]
+    node = owners[0]
+    spare = next(n for n in ids if ids[n] not in owners)
+    conf = root/spare/"config.toml"
+    original = conf.read_text()
+    stop([spare])
+    used = sum(p.stat().st_size for p in (root/spare/"store").rglob("*.mchk"))
+    conf.write_text(f"quota_bytes={used}\n"+original)
+    start([spare])
+    wait(lambda: call("nodes/"+ids[spare])["allocatable_bytes"] == 0)
+    assert cli("nodes", "drain", node)["remaining"] > 0
+    status = lambda: cli("nodes", "drain-status", node)
+    wait(lambda: status()["capacity_blocked"] > 0)
+    assert not status()["safe_to_retire"]
+    cli("nodes", "retire", node, "--yes", code=1)
+    stop([spare])
+    conf.write_text(original)
+    start([spare])
+    wait(lambda: status()["safe_to_retire"])
+    assert cli("nodes", "retire", node, "--yes")["intent"] == "RETIRED"
+    assert cli("rm", fid, "--yes")["physical_gc"] is False
+    assert cli("inspect", fid)["file"]["state"] == "DELETED"
+    cli("download", fid, "--output", root/"deleted", code=1)
+    cli("download", duplicate, "--output", root/"shared")
+    assert (root/"shared").read_bytes() == data
+    for n in [0, 4*1024*1024+1]:
+        source = root/f"payload-{n}"
+        source.write_bytes(os.urandom(n))
+        roundtrip(command, source, root/f"size-{n}")
+    cli("logout")
+    cli("status", code=3)
+    print("CLI verified restart, capacity blocking, safe retirement, shared bytes, empty and large transfers", flush=True)
+
+
 def run():
+    global command
+    if args.cli:
+        command = ["target/debug/meshdrive", "--config", root/"client/config.toml"]
     if not docker:
         start(services)
+    if args.cli:
+        wait(lambda: call("cluster"))
+        cli("init", "--endpoint", f"https://127.0.0.1:{ports['c']}", "--ca-cert", root/"ca.pem")
+        cli("login", "--token-file", root/"c/state/admin.token")
     for n, identity in ids.items():
         endpoint = f"{scheme}://{n}:9000" if docker else f"{scheme}://{host(n)}:{ports[n]}"
         state = Path("/data") if docker else root/"c"
+        if args.cli:
+            register = ["nodes", "register", identity, "--name", n, "--url", endpoint,
+                        "--credential-ref", state/"state/credentials"/identity]
+            assert cli(*register)["node_id"] == identity
+            cli(*register, code=1)
+            continue
         wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain="same-host",
              endpoint_url=endpoint, outbound_credential_ref=str(state/"state/credentials"/identity))))
     healthy = lambda: call("cluster")["eligible_nodes"] == 3
@@ -326,6 +455,8 @@ def run():
             raise AssertionError("TLS endpoint accepted HTTP")
         finally:
             h.close()
+    if args.cli:
+        return exercise_cli()
     if args.cluster:
         print(f"Healthy cluster at {scheme}://127.0.0.1:{ports['c']} in {root}")
         return

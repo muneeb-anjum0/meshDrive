@@ -1,5 +1,9 @@
 # Deployment Architecture
 
+## Phase 8 implementation
+
+Run `python3 deploy/demo.py --cli` or `python3 deploy/demo.py --cli --docker` after the workspace build. The CLI runs on the host in both cases. The Compose coordinator alone publishes its port. For persistent profiles see the [quick start](../../README.md).
+
 ## Phase 7 implementation
 
 Use `python3 deploy/demo.py --recovery` or add `--docker` to exercise isolated recovery. For normal operation keep nodes online during draining. Allow spare capacity on distinct nodes. See [recovery](../architecture/recovery-repair.md).

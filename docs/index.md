@@ -1,5 +1,7 @@
 # MeshDrive Documentation Index
 
+[CLI reference](cli/commands.md) · [API coverage](cli/api.md) · [Client architecture](architecture/client.md) · [ADR 0018](adr/0018-client.md) · [Phase 8 report](phases/phase-08-report.md)
+
 [Recovery operations](architecture/recovery-repair.md) · [ADR 0017](adr/0017-automatic-recovery.md) · [Phase 7 report](phases/phase-07-report.md)
 
 [Secure operation](security/secure-cluster.md) · [ADR 0016](adr/0016-authenticated-storage.md) · [Phase 6 evidence](phases/phase-06-report.md)

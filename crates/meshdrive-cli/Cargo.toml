@@ -1,0 +1,28 @@
+[package]
+name = "meshdrive-cli"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+meshdrive-core = { path = "../meshdrive-core" }
+meshdrive-protocol = { path = "../meshdrive-protocol" }
+blake3.workspace = true
+rustix = { workspace = true, features = ["process"] }
+serde.workspace = true
+tempfile.workspace = true
+tokio = {workspace = true, features = ["fs","io-util"]}
+meshdrive-client = { path = "../meshdrive-client" }
+serde_json.workspace = true
+toml.workspace = true
+zeroize.workspace = true
+clap = { version = "4", features = ["derive","std","help","usage","error-context"], default-features = false }
+clap_complete = "4"
+rpassword = "7"
+
+[[bin]]
+name = "meshdrive"
+path = "src/main.rs"

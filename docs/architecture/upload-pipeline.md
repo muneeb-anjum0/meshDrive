@@ -1,5 +1,9 @@
 # Upload Pipeline & Concurrent Deduplication
 
+## Phase 8 implementation
+
+The [client](client.md) hashes before streaming and checks the committed response. It never selects nodes or retries a lost acknowledgment.
+
 ## Phase 7 implementation
 
 Foreground extension shares the generation lock and debit ledger with repair. Only active owners count at manifest commit. See [recovery](../architecture/recovery-repair.md).

@@ -1,5 +1,7 @@
 # MeshDrive Implementation Roadmap & Known Limitations
 
+[CLI reference](cli/commands.md) · [API coverage](cli/api.md) · [Client architecture](architecture/client.md) · [ADR 0018](adr/0018-client.md) · [Phase 8 report](phases/phase-08-report.md)
+
 [Recovery operations](architecture/recovery-repair.md) · [ADR 0017](adr/0017-automatic-recovery.md) · [Phase 7 report](phases/phase-07-report.md)
 
 [Secure operation](security/secure-cluster.md) · [ADR 0016](adr/0016-authenticated-storage.md) · [Phase 6 evidence](phases/phase-06-report.md)
@@ -19,8 +21,8 @@
 | **5** | **Done** | Replication & placement | Phase 4 | `RF=2` placement, capacity reservations, dedup+RF check, `507` handling | No duplicate nodes; no silent RF downgrade |
 | **6** | **Done** | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
 | **7** | **Done** | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, metadata-only orphan classification | Survives 1-node loss; repair restores RF |
-| **8** | Planned | Complete CLI | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
-| **9** | Planned | Complete Web UI | Phase 7, Node | React/TS/Tailwind SPA, OpenAPI typegen, all 7 views, Vitest/Playwright | CLI/UI parity verified; real metrics |
+| **8** | **Done** | CLI and reusable Rust SDK | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
+| **9** | Planned | Complete Web UI | Phase 8, Node | React/TS/Tailwind SPA, OpenAPI typegen, all 7 views, Vitest/Playwright | CLI/UI parity verified; real metrics |
 | **10** | Planned | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
 | **11** | Planned | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
 | **12** | Planned | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |

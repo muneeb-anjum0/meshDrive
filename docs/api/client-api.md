@@ -1,5 +1,13 @@
 # Client REST API Specification (`/api/v1/`)
 
+## Phase 8 wire additions
+
+See the [complete method map](../cli/api.md). Use one upload filename header. Existing `X-File-Name` accepts visible ASCII. `X-File-Name-Hex` accepts up to 510 ASCII hex digits encoding a UTF-8 logical filename. Invalid encoding, duplicate names and invalid components fail validation. The CLI also sends expected size, expected digest and optional `X-Replication-Factor`. New commits return 201. The client does not generate idempotency keys.
+
+Authenticated `GET /api/v1/repairs/{id}` returns one job with nullable `source` and `destination` node IDs from its latest recorded attempt and reservation, or 404. All drain responses add `affected`, `blocked` and `capacity_blocked` counts for referenced generations confirmed on that node. They describe current observations. The existing retirement transaction still requires draining intent, no remaining dependencies and no outstanding unresolved writes. No metadata migration is needed.
+
+The SDK checks protocol 1 and the secure payload format. It ignores additive JSON fields, rejects malformed required fields and caps JSON success bodies at 4 MiB and structured errors at 16 KiB. Authorization and missing-resource errors can be classified by status without reading a body. Old deployments may lack job detail, drain counters or UTF-8 headers. Upgrade the coordinator for the full command set.
+
 ## Phase 7 recovery API
 
 All paths below are relative to `/api/v1` and require the admin bearer over HTTPS. Development clusters reject maintenance operations. Responses contain observations and can change between requests. Job times are Unix seconds. GET lists return JSON arrays. Use the last job_id or cursor as the next `after` value. The default limit is 32, maximum 100.

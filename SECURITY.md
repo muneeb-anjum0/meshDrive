@@ -1,5 +1,7 @@
 # Security Policy
 
+Protect [CLI credentials](docs/cli/commands.md), CA trust and downloaded plaintext. Never attach credential files, authentication headers, private keys or entire profile directories to reports. Logout only removes a local copy.
+
 ## Reporting a Vulnerability
 
 Please **do not** open a public GitHub issue for security vulnerabilities, credential leaks, or cryptographic flaws.

@@ -87,3 +87,11 @@ jobs:
         run: |
           python3 deploy/demo.py --recovery
           python3 deploy/demo.py --docker --recovery
+
+      - name: Exercise CLI authentication, TLS failures and publication races
+        run: python3 deploy/test_cli.py
+
+      - name: Exercise secure CLI workflows on native and Compose clusters
+        run: |
+          python3 deploy/demo.py --cli
+          python3 deploy/demo.py --cli --docker

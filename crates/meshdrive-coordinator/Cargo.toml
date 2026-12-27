@@ -19,7 +19,7 @@ chrono.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 meshdrive-core = { path = "../meshdrive-core" }
-meshdrive-protocol = { path = "../meshdrive-protocol" }
+meshdrive-protocol = { path = "../meshdrive-protocol", features = ["sqlx"] }
 meshdrive-storage = { path = "../meshdrive-storage" }
 reqwest.workspace = true
 serde.workspace = true

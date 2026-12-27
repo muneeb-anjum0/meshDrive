@@ -39,3 +39,8 @@ verifier
 *.csr
 *.p12
 *.devchunk
+
+# Profile-local bearer files
+.meshdrive-*.credential
+.meshdrive-secret-*
+__pycache__/

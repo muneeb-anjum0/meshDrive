@@ -2,6 +2,46 @@
 
 MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. The coordinator encrypts each new chunk generation once and places identical ciphertext on distinct storage nodes. Clients and nodes use TLS 1.3 with separate bearer credentials. The coordinator sees plaintext and keeps filenames, lengths and BLAKE3 digests in SQLite.
 
+## Using the CLI
+
+Build the daemons and install the command from the repository root on Linux. This example creates a new secure Compose lab and an isolated CLI profile. It needs Docker Compose, Python 3, OpenSSL 3 and the Rust toolchain pinned in this repo.
+
+```bash
+set -e
+cargo build --workspace --locked
+cargo install --locked --path crates/meshdrive-cli
+lab="$HOME/meshdrive-lab"
+python3 deploy/demo.py --cluster "$lab"
+export MESHDRIVE_PROFILE=lab
+port=$(sed -n 's/^PORT=//p' "$lab/.env")
+meshdrive init --endpoint "https://127.0.0.1:$port" --ca-cert "$lab/ca.pem"
+meshdrive login --token-file "$lab/c/state/admin.token"
+meshdrive doctor
+meshdrive status
+```
+
+The lab creates a private CA and an administrator credential. On a separate client machine, obtain the public CA certificate and administrator access through a trusted channel. Interactive `meshdrive login` hides input. The client never needs the master key.
+
+```bash
+printf 'MeshDrive example\n' > "$lab/example.txt"
+meshdrive upload "$lab/example.txt" --replicas 2 --json > "$lab/result.json"
+id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["file_id"])' "$lab/result.json")
+meshdrive ls
+meshdrive search example
+meshdrive inspect "$id" --manifest
+meshdrive download "$id" --output "$lab/restored.txt"
+cmp "$lab/example.txt" "$lab/restored.txt"
+meshdrive verify "$id"
+meshdrive rename "$id" "notes from the lab.txt"
+meshdrive nodes list
+meshdrive repairs list
+meshdrive transfers list
+```
+
+Use `meshdrive nodes inspect NODE_ID` for the latest health and quota observations. Before retiring a node, request `meshdrive nodes drain NODE_ID`, monitor `meshdrive nodes drain-status NODE_ID` and review any blocked jobs with `meshdrive repairs inspect JOB_ID`. Retirement requires confirmation and a fresh coordinator safety check. `meshdrive rm "$id"` removes a logical reference after confirmation. It leaves physical payloads in place.
+
+A successful upload returns a committed ID. A lost response leaves the result uncertain. Check transfer history before repeating the upload. Downloads verify length and BLAKE3 before atomic publication. An existing file is protected unless you specify `--overwrite`. See the [CLI guide](docs/cli/commands.md), [JSON round trip](deploy/cli_roundtrip.py), [SDK and CLI diagrams](docs/architecture/client.md) and [Phase 8 report](docs/phases/phase-08-report.md).
+
 ## Encryption and keys
 
 Secure remote mode uses XChaCha20-Poly1305 with one random 32-byte cluster key and a fresh 24-byte nonce per new generation. The authenticated data binds both chunk IDs, the expected plaintext digest, size and format. A duplicate must match an authenticated existing copy. Extending its replication factor copies those bytes unchanged. Every encrypted copy costs 52 extra bytes.
@@ -15,7 +55,9 @@ target/debug/meshdrive-coordinator init-key "$HOME/.meshdrive/master.key"
 
 Set `master_key_file` to that path. Keep a protected offline backup separate from the database backup. A replacement key cannot recover existing data. Read the [key, TLS and restore instructions](docs/security/secure-cluster.md) before storing files.
 
-## Running a cluster
+## Other ways to run a cluster
+
+Skip persistent provisioning if you already created the lab above.
 
 Use Linux, Rust 1.100.1, a C toolchain OpenSSL 3 and Python 3.11+. Compose additionally uses Docker Compose v2 or later, GNU strip and ldd. Run from the checkout as a regular user.
 
@@ -94,6 +136,7 @@ An upload can reuse checked copies or extend an existing generation with matchin
 
 ```mermaid
 flowchart LR
+    CLI[meshdrive] --> Client[meshdrive-client]
     Client -->|TLS and admin bearer| Coordinator
     Coordinator --> SQLite[(SQLite WAL)]
     Coordinator --> Maintenance[Scrub and repair workers]
@@ -164,7 +207,8 @@ stateDiagram-v2
 
 ```mermaid
 flowchart TB
-    Services[meshdrive-coordinator] --> PayloadTransport
+    CLI[meshdrive-cli] --> SDK[meshdrive-client] --> Protocol
+    SDK -->|HTTPS| Services[meshdrive-coordinator] --> PayloadTransport
     PayloadTransport -->|Development only| LocalAdapter --> Store[meshdrive-storage]
     PayloadTransport --> RemoteAdapter --> Protocol[meshdrive-protocol]
     Protocol --> Node[meshdrive-node] --> Store
@@ -187,13 +231,23 @@ cargo run -p meshdrive-storage --example local_demo --locked
 cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 ```
 
+After the workspace build, run the additional client checks from the repository root.
+
+```bash
+python3 deploy/test_cli.py
+python3 deploy/demo.py --cli
+python3 deploy/demo.py --cli --docker
+```
+
+The last two runs provision disposable secure clusters, exercise the installed protocol through `target/debug/meshdrive` and compare bytes across an outage and coordinator restart. Source lives under `crates/`. The `deploy/` directory holds Compose and executable scenarios, `docs/` holds API contracts, engineering decisions and verification reports.
+
 ## Implemented Coordinator Endpoints
 
-- Secure admin recovery routes under `/api/v1` include `/repairs`, `/orphans`, `/generations/{id}/protection` and the node drain and retirement endpoints.
+- Secure admin recovery routes under `/api/v1` include `/repairs`, `/repairs/{id}`, `/orphans`, `/generations/{id}/protection` and the node drain and retirement endpoints.
 - Admin-only `GET /api/v1/cluster`, `GET /api/v1/nodes`, `POST /api/v1/nodes` and `GET /api/v1/nodes/{id}`
 
 - `GET /health` and `GET /ready` (public liveness and readiness probes)
-- `POST /api/v1/files` (streaming upload with `X-File-Name`, optional `Idempotency-Key`, `X-Expected-Size`, `X-Expected-Digest`)
+- `POST /api/v1/files` (streaming upload with `X-File-Name` or `X-File-Name-Hex`, optional `Idempotency-Key`, `X-Expected-Size`, `X-Expected-Digest`)
 - `GET /api/v1/files` and `GET /api/v1/files/{id}` (paginated listing, search, and bounded manifest inspection)
 - `GET /api/v1/files/{id}/download` (verified streaming download with `X-MeshDrive-File-Digest`)
 - `PATCH /api/v1/files/{id}` and `DELETE /api/v1/files/{id}` (logical rename and idempotent logical delete)
@@ -202,9 +256,9 @@ cargo run -p meshdrive-coordinator --example coordinator_demo --locked
 
 ## Roadmap
 
-Phases 0 through 7 cover the design, local engine, coordinator, authenticated nodes, replication, encryption and automated recovery. The CLI is next. Web, hardening, failure tests, benchmarking and packaging follow.
+Phases 0 through 8 cover the design, local engine, coordinator, authenticated nodes, replication, encryption, automated recovery, the CLI and the reusable Rust SDK. Web, hardening, failure tests, benchmarking and packaging follow.
 
-## Future architecture (Phases 8–13)
+## Future architecture (Phases 9–13)
 
 ```mermaid
 flowchart TB

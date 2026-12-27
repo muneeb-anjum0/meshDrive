@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/meshdrive-client",
+    "crates/meshdrive-cli",
     "crates/meshdrive-core",
     "crates/meshdrive-protocol",
     "crates/meshdrive-storage",

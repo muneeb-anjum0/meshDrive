@@ -1,5 +1,7 @@
 # CLI Design (`meshdrive`)
 
+The implemented interface is in the [Phase 8 command reference](../cli/commands.md). The following historical proposal uses superseded syntax.
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Command Tree

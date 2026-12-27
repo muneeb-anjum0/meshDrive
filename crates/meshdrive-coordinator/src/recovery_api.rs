@@ -13,12 +13,14 @@ use axum::{
 };
 use meshdrive_core::{ChunkGenerationId, NodeId};
 use meshdrive_protocol::node::RecoverySummary;
+use meshdrive_protocol::recovery::{Candidate, Drain, Job, JobDetail, Report};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Row};
+use sqlx::Row;
 
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/repairs", get(jobs))
+        .route("/repairs/{id}", get(job))
         .route("/orphans", get(orphans))
         .route(
             "/generations/{id}/protection",
@@ -81,18 +83,21 @@ impl Page {
         Ok((a, n))
     }
 }
-#[derive(Serialize, FromRow)]
-struct Job {
-    job_id: i64,
-    generation_id: String,
-    state: String,
-    priority: i64,
-    reason: String,
-    attempts: i64,
-    created: i64,
-    due: i64,
-    finished: Option<i64>,
-    last_error: Option<String>,
+
+async fn job(State(s): State<AppState>, Path(id): Path<i64>, req: Request) -> Response {
+    let result=async {
+ let _guard=s.services.tracker.try_enter()?;
+ let mut tx=secure(&s)?.pool().begin().await?;
+ let job=sqlx::query_as::<_,Job>("SELECT * FROM repair_jobs WHERE job_id=?")
+ .bind(id).fetch_optional(&mut *tx).await?.ok_or_else(||Error::NotFound("unknown repair job".into()))?;
+ let (source,destination)=sqlx::query_as::<_,(Option<String>,Option<String>)>(
+ "SELECT a.source,c.node_id FROM repair_attempts a LEFT JOIN capacity_reservations c USING(upload_id)
+ WHERE a.job_id=? ORDER BY a.rowid DESC,c.rowid DESC LIMIT 1")
+ .bind(id).fetch_optional(&mut *tx).await?.unwrap_or_default();
+ tx.commit().await?;
+ Ok(JobDetail{job,source:source.map(|x|x.parse()).transpose()?,destination:destination.map(|x|x.parse()).transpose()?})
+ }.await;
+    respond(&req, result)
 }
 async fn jobs(State(s): State<AppState>, Query(q): Query<Page>, req: Request) -> Response {
     let r = async {
@@ -113,13 +118,6 @@ async fn jobs(State(s): State<AppState>, Query(q): Query<Page>, req: Request) ->
     respond(&req, r)
 }
 
-#[derive(Serialize, FromRow)]
-struct Candidate {
-    cursor: i64,
-    generation_id: String,
-    node_id: String,
-    classification: String,
-}
 async fn orphans(State(s): State<AppState>, Query(q): Query<Page>, req: Request) -> Response {
     let r = async {
  let _guard = s.services.tracker.try_enter()?;
@@ -141,23 +139,6 @@ async fn orphans(State(s): State<AppState>, Query(q): Query<Page>, req: Request)
     respond(&req, r)
 }
 
-#[derive(Serialize, FromRow)]
-struct Report {
-    generation_id: String,
-    rf: i64,
-    receipts: i64,
-    structural: i64,
-    available: i64,
-    verified: i64,
-    prolonged: i64,
-    bad: i64,
-    draining: i64,
-    readable: i64,
-    invalid: i64,
-    unknown: i64,
-    health: String,
-    blocked: bool,
-}
 async fn protection(State(s): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     let write = req.method() == axum::http::Method::POST;
     let r = async {
@@ -192,13 +173,6 @@ async fn protection(State(s): State<AppState>, Path(id): Path<String>, req: Requ
     respond(&req, r)
 }
 
-#[derive(Serialize)]
-struct Drain {
-    intent: String,
-    remaining: i64,
-    outstanding: i64,
-    safe_to_retire: bool,
-}
 async fn drain(State(s): State<AppState>, Path(id): Path<String>, req: Request) -> Response {
     let action = match *req.method() {
         axum::http::Method::POST if req.uri().path().ends_with("/retire") => {
@@ -241,12 +215,18 @@ async fn drain(State(s): State<AppState>, Path(id): Path<String>, req: Request) 
             "SELECT count(*) FROM chunk_replicas r LEFT JOIN capacity_reservations a USING(attempt_id)
              WHERE r.node_id=? AND r.placement_state IN ('WRITING','UNCERTAIN') AND coalesce(a.state,'')!='RELEASED'")
             .bind(&id).fetch_one(&mut *tx).await?;
+        let (affected,blocked,capacity_blocked)=sqlx::query_as::<_,(i64,i64,i64)>(
+        "SELECT count(*),count(j.job_id),count(*) FILTER(WHERE j.last_error='CAPACITY')
+        FROM chunk_replicas r JOIN protection p USING(generation_id)
+        LEFT JOIN repair_jobs j ON j.generation_id=r.generation_id AND j.state='BLOCKED'
+        WHERE r.node_id=? AND r.placement_state='CONFIRMED' AND p.rf>0")
+        .bind(&id).fetch_one(&mut *tx).await?;
         let safe=remaining==0&&outstanding==0;
         if matches!(action,Some((_,"RETIRED")))&&!safe{
             return Err(Error::Conflict("drain has unresolved dependencies".into()))
         }
         tx.commit().await?;
-        Ok(Drain{safe_to_retire:safe&&intent=="DRAINING",intent,remaining,outstanding})
+        Ok(Drain{affected,blocked,capacity_blocked,safe_to_retire:safe&&intent=="DRAINING",intent,remaining,outstanding})
     }.await;
     respond(&req, r)
 }

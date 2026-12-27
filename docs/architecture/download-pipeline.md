@@ -1,5 +1,9 @@
 # Download Pipeline
 
+## Phase 8 implementation
+
+The [client](client.md) independently checks length and digest before syncing and publishing a private staging file.
+
 ## Phase 7 implementation
 
 Reads can use draining owners and exclude retired identities. A failed integrity check can trigger independent background repair. See [recovery](../architecture/recovery-repair.md).

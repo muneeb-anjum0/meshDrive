@@ -1,5 +1,9 @@
 # Testing & Benchmarking Strategy
 
+## Phase 8 implementation
+
+After `cargo test --workspace --locked` and `cargo build --workspace --locked` run `python3 deploy/test_cli.py` for TLS failures, timeout, credential isolation, publication and signal tests. Then run `python3 deploy/demo.py --cli` and `python3 deploy/demo.py --cli --docker` to check real commits, recovery, retirement and shared content. See the [acceptance matrix](../phases/phase-08-report.md).
+
 ## Phase 7 implementation
 
 Run `cargo test --locked -p meshdrive-coordinator recovery` and both recovery demo commands from the README. The TLS fault test interrupts a replacement between node publication and coordinator confirmation. See [recovery](../architecture/recovery-repair.md).

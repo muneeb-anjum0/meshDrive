@@ -1,5 +1,9 @@
 # Recovery, draining and retained payloads
 
+## Phase 8 implementation
+
+Use [repair and node commands](../cli/commands.md) to inspect jobs, attempts, capacity blockers and retirement gates. The coordinator owns all work and rechecks safety.
+
 This is the implemented Phase 7 contract for encrypted remote clusters. The original reclamation design remains deferred. [ADR 0017](../adr/0017-automatic-recovery.md) explains the decision.
 
 ## Ownership

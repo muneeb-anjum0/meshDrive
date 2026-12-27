@@ -1,5 +1,9 @@
 # Running an encrypted cluster
 
+## Phase 8 implementation
+
+Keep a separate [private CLI profile](../cli/commands.md) per trust domain. Verify the CA before login. Only the public CA certificate and admin bearer are needed by the client. Protect plaintext downloads. Logout leaves server access valid for any other holder of the bearer.
+
 ## Trust and exposure
 
 Treat the coordinator process and host, its administrator, SQLite, service configuration, private CA and DNS administration as trusted. Protect backups, parent directories and the Docker socket. A compromised node may return arbitrary bytes, report fictitious capacity, forget a confirmed write or refuse every read. Replication can tolerate an unavailable copy only if another authentic copy survives. A receipt cannot prove future retention.

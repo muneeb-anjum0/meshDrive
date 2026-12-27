@@ -1,5 +1,9 @@
 # Repository & Cargo Workspace Architecture
 
+## Phase 8 implementation
+
+`crates/meshdrive-client` contains the reusable SDK. `crates/meshdrive-cli` builds meshdrive. `deploy/cli_roundtrip.py` is a JSON consumer. See [ADR 0018](../adr/0018-client.md).
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Lean Cargo Workspace Structure

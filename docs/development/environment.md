@@ -1,5 +1,9 @@
 # Development Environment & Phase 1 Setup Plan
 
+## Phase 8 implementation
+
+The Linux CLI uses /proc/self/fd for pinned-directory publication. Build with `cargo build --workspace --locked`. Use `cargo test --locked -p meshdrive-client -p meshdrive-cli` for the standalone packages and `python3 deploy/test_cli.py` for local TLS tests with OpenSSL and Python 3.
+
 ## Phase 6 implementation
 
 OpenSSL 3 provisions the temporary CA and certificate fixtures. See [secure operation](../security/secure-cluster.md). The current Linux environment supports Docker 29.10.2 and Compose 5.8.1. Python 3.11+, GNU binutils and glibc are used for the Compose demo. The historical environment survey follows.
