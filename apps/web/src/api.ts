@@ -8,13 +8,15 @@ const messages = {
   denied: "Request refused. Check the console origin.",
   missing: "Resource not found.",
   conflict: "State changed. Refresh before continuing.",
-  capacity: "Insufficient storage capacity.",
+  capacity: "Insufficient capacity or eligible storage nodes.",
   unavailable: "Coordinator unavailable. Try again.",
   network: "Connection interrupted. Check the coordinator.",
   timeout: "Request timed out.",
-  invalid: "Unexpected coordinator response.",
+  integrity: "Integrity check failed. No download was offered.",
+  invalid:
+    "Unexpected coordinator response. Check the server version and refresh.",
   uncertain:
-    "Coordinator did not confirm the request. Reload to check your session before trying again.",
+    "Outcome uncertain. Check the coordinator record before acting again.",
   unexpected: "Coordinator request failed.",
 };
 type Kind = keyof typeof messages;
@@ -62,20 +64,25 @@ export function normalize(
     code,
   );
 }
-async function request<T>(
-  path: "session" | "cluster",
+export async function request<T>(
+  path: string,
   validate: (x: unknown) => x is T,
   signal: AbortSignal,
   method = "GET",
   token?: string,
+  payload?: unknown,
 ) {
   const mutation = method !== "GET";
-  const deadline = AbortSignal.timeout(10000);
+  const deadline = AbortSignal.timeout(
+    path.endsWith("/verify") ? 120000 : 15000,
+  );
   try {
     const headers = new Headers({ "X-MeshDrive-Browser": "1" });
+    if (payload !== undefined) headers.set("Content-Type", "application/json");
     if (token) headers.set("Authorization", "Bearer " + token);
     const r = await fetch("/browser/" + path, {
       method,
+      body: payload === undefined ? undefined : JSON.stringify(payload),
       headers,
       mode: "same-origin",
       credentials: "same-origin",
@@ -90,7 +97,10 @@ async function request<T>(
       if (!(e instanceof SyntaxError)) throw e;
     }
     if (!r.ok) throw normalize(r.status, body, mutation, !!token);
-    if (r.status !== 200 || !validate(body))
+    if (
+      r.status !== (path === "nodes" && method === "POST" ? 201 : 200) ||
+      !validate(body)
+    )
       throw new RequestError(mutation ? "uncertain" : "invalid", r.status);
     return body;
   } catch (e) {

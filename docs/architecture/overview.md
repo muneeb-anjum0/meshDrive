@@ -2,7 +2,7 @@
 
 ## Phase 8 implementation
 
-The [Rust client and CLI](client.md) access the secure coordinator through its versioned HTTP API. The optional [Phase 9.1 console](../adr/0019-browser-console.md) uses session-protected routes on the same HTTPS listener.
+The [Rust client and CLI](client.md) access the secure coordinator through its versioned HTTP API. The optional [Phase 9 console](../interfaces/web-ui-design.md) uses session-protected routes on the same HTTPS listener.
 
 ## Phase 7 implementation
 
@@ -29,7 +29,7 @@ See [ADR 0015](../adr/0015-replication.md) for the current contract. The origina
 
 ## 1. High-Level Topology
 
-MeshDrive uses a **centralized coordinator** with **independent storage nodes**. Both user-facing clients (the Rust CLI and the React Web UI) communicate exclusively with the Coordinator's versioned REST API (`/api/v1/`).
+MeshDrive uses a **centralized coordinator** with **independent storage nodes**. The CLI uses `/api/v1/` with a bearer token. The console uses `/browser/` with a session. Both reach the same coordinator handlers.
 
 ```mermaid
 flowchart TB
@@ -37,7 +37,7 @@ flowchart TB
     WEB["React Web UI"]
 
     CLI -->|"/api/v1/ (Bearer)"| API
-    WEB -->|"/api/v1/ (Cookie + CSRF)"| API
+    WEB -->|"/browser/ (Session and origin checks)"| API
 
     subgraph COORD["MeshDrive Coordinator Process"]
         API["Versioned REST API (Axum)"]
@@ -107,7 +107,7 @@ In the MVP, the Coordinator participates in **both** the control plane (metadata
 | **Metadata Repository** | Parameterized SQLite queries, short ACID transactions, migrations | Domain commands → Persisted rows | SQLite database (WAL) | Long-lived network I/O inside transactions |
 | **Storage Node Daemon** | Serve `/internal/v1/` API, atomic temp-write + fsync + rename, local quota enforcement, local scrub | Encrypted chunk bytes → Immutable disk files | Local chunk directory, node identity | Plaintext keys, filenames, manifests |
 | **CLI (`meshdrive`)** | Parse args (Clap), manage local config/token, atomic temp-file download, JSON/table output | User commands → `/api/v1/` HTTP calls | Local `~/.config/meshdrive/` | Direct SQLite or node access |
-| **Web UI (React/TS)** | Render cluster state, file browser, transfer stages, node/repair controls | User actions → `/api/v1/` HTTP calls | UI view state only | Placement, crypto, or fake metrics |
+| **Web UI (React/TS)** | Render cluster state, file browser, transfer stages, node/repair controls | User actions → `/browser/` HTTP calls | UI view state only | Placement, crypto, or fake metrics |
 
 ---
 

@@ -1,59 +1,170 @@
-// Mirror meshdrive-protocol/{api,node,recovery,error}.rs. Preserve wire names.
-export type FileId = string;
-export type NodeId = string;
-export type Page = { limit: number; offset: number; total: number };
-export interface FileMetadata {
-  file_id: FileId;
-  name: string;
-  size_bytes: number;
-  file_plaintext_digest: string;
-  chunk_size_bytes: number;
-  chunk_count: number;
-  effective_replication_factor: number;
-  state: string;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
-}
-export interface NodeSummary {
-  node_id: NodeId;
-  display_name: string;
-  endpoint_url: string;
-  failure_domain: string | null;
-  operational_intent: "ACTIVE" | "DRAINING" | "RETIRED";
-  observed_health: "REGISTERED" | "HEALTHY" | "UNREACHABLE" | "OFFLINE";
-  protocol_version: number;
-  configured_quota_bytes: number;
-  allocatable_bytes: number | null;
-  managed_payload_bytes: number | null;
-  last_seen_at: string | null;
-  consecutive_failures: number;
-  last_error: string | null;
-}
-export interface Job {
-  job_id: number;
-  generation_id: string;
-  state: string;
-  priority: number;
-  reason: string;
-  attempts: number;
-  created: number;
-  due: number;
-  finished: number | null;
-  last_error: string | null;
-}
-export interface UploadStatus {
-  upload_id: string;
-  target_file_name: string;
-  expected_size_bytes: number | null;
-  bytes_received: number;
-  state: string;
-  committed_file_id: FileId | null;
-  error_code: string | null;
-  error_message: string | null;
-  created_at: string;
-  updated_at: string;
-}
+// Wire shapes follow meshdrive-protocol. Parse before displaying or acknowledging.
+import { z } from "zod";
+export const uuid = z.uuidv4().lowercase();
+const uint = z.int().nonnegative();
+const small = uint.max(65535);
+const digest = z.string().regex(/^[0-9a-f]{64}$/);
+const timestamp = z.iso.datetime({ offset: true });
+const text = z.string();
+export const file = z.object({
+  file_id: uuid,
+  name: text,
+  size_bytes: uint,
+  file_plaintext_digest: digest,
+  chunk_size_bytes: uint.positive(),
+  chunk_count: uint,
+  effective_replication_factor: small.positive(),
+  state: z.enum(["COMMITTED", "DELETED"]),
+  created_at: timestamp,
+  updated_at: timestamp,
+  deleted_at: timestamp.nullable(),
+});
+const entry = z.object({
+  chunk_index: uint,
+  chunk_id: uuid,
+  generation_id: uuid,
+  plaintext_offset: uint,
+  plaintext_length: uint,
+  plaintext_digest: digest,
+});
+export const inspection = z.object({
+  file,
+  manifest_entries: z.array(entry),
+  manifest_truncated: z.boolean(),
+});
+export const verification = z.object({
+  file_id: uuid,
+  status: z.enum([
+    "VALID",
+    "UNAVAILABLE",
+    "MISSING",
+    "CORRUPTED",
+    "INCONSISTENT",
+  ]),
+  verified_chunks: uint,
+  total_chunks: uint,
+  message: text,
+  replicas: z.object({
+    required: small,
+    confirmed: uint,
+    verified: uint,
+    missing: uint,
+    corrupt: uint,
+    authentication_failed: uint,
+    unreachable: uint,
+    unknown: uint,
+    below_requirement: uint,
+  }),
+});
+const intent = z.enum(["ACTIVE", "DRAINING", "RETIRED"]);
+export const node = z.object({
+  node_id: uuid,
+  display_name: text,
+  endpoint_url: text,
+  failure_domain: text.nullable(),
+  operational_intent: intent,
+  observed_health: z.enum(["REGISTERED", "HEALTHY", "UNREACHABLE", "OFFLINE"]),
+  protocol_version: small,
+  configured_quota_bytes: uint,
+  allocatable_bytes: uint.nullable(),
+  managed_payload_bytes: uint.nullable(),
+  last_seen_at: timestamp.nullable(),
+  consecutive_failures: uint,
+  last_error: text.nullable(),
+});
+export const drain = z.object({
+  intent,
+  remaining: uint,
+  outstanding: uint,
+  affected: uint,
+  blocked: uint,
+  capacity_blocked: uint,
+  safe_to_retire: z.boolean(),
+});
+export const jobStates = [
+  "PENDING",
+  "RUNNING",
+  "RETRY_WAIT",
+  "BLOCKED",
+  "COMPLETED",
+  "CANCELLED",
+] as const;
+const job = z.object({
+  job_id: uint,
+  generation_id: uuid,
+  state: z.enum(jobStates),
+  priority: z.int(),
+  reason: text,
+  attempts: uint,
+  created: uint,
+  due: uint,
+  finished: uint.nullable(),
+  last_error: text.nullable(),
+});
+export const jobs = z.array(job);
+export const jobDetail = job.extend({
+  source: uuid.nullable(),
+  destination: uuid.nullable(),
+});
+export const protection = z.object({
+  generation_id: uuid,
+  rf: small,
+  receipts: uint,
+  structural: uint,
+  available: uint,
+  verified: uint,
+  prolonged: uint,
+  bad: uint,
+  draining: uint,
+  readable: uint,
+  invalid: uint,
+  unknown: uint,
+  health: text,
+  blocked: z.boolean(),
+});
+export const candidates = z.array(
+  z.object({
+    cursor: uint,
+    generation_id: uuid,
+    node_id: uuid,
+    classification: text,
+  }),
+);
+export const uploadStates = [
+  "PENDING",
+  "RECEIVING",
+  "COMMITTING",
+  "COMMITTED",
+  "FAILED",
+  "ABORTED",
+] as const;
+export const transfer = z.object({
+  upload_id: uuid,
+  target_file_name: text,
+  expected_size_bytes: uint.nullable(),
+  bytes_received: uint,
+  state: z.enum(uploadStates),
+  committed_file_id: uuid.nullable(),
+  error_code: text.nullable(),
+  error_message: text.nullable(),
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+const page = z.object({
+  limit: uint.positive().max(4294967295),
+  offset: uint.max(4294967295),
+  total: uint,
+});
+export const files = page.extend({ files: z.array(file) });
+export const nodes = page.extend({ nodes: z.array(node) });
+export const transfers = page.extend({ transfers: z.array(transfer) });
+export type FileMetadata = z.infer<typeof file>;
+export type NodeSummary = z.infer<typeof node>;
+export type UploadStatus = z.infer<typeof transfer>;
+export type Job = z.infer<typeof job>;
+export type Page = z.infer<typeof page>;
+export type FileId = FileMetadata["file_id"];
+export type NodeId = NodeSummary["node_id"];
 export type ErrorEnvelope = {
   error: { code: string; message: string; request_id: string };
 };

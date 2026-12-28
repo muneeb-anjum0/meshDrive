@@ -1,6 +1,11 @@
 # Security Architecture & Threat Model
 
-## Phase 9.1 browser boundary
+## Phase 9 browser boundary
+
+The console can submit administrative writes, including retirement. The coordinator checks session validity and applies the same state transitions as the CLI. Confirmations help prevent operator mistakes. They confer no permissions. A credential reference identifies a pre-provisioned coordinator file. Keep private material outside the static root and outside form fields. Treat metadata and messages as untrusted text.
+
+A request may finish after a disconnect, expiry or local cancellation. Inspect durable records before repeating it. Browser memory can contain plaintext until released. Only offer a download after validating length and digest, and use the CLI when durable publication matters. Protect screenshots and downloads as operational data. The following scope assumes a trusted coordinator and trusted application assets.
+
 
 [ADR 0019](../adr/0019-browser-console.md) supersedes the draft browser authentication design below. Enable the console only on a trusted dedicated HTTPS host. The administrator, browser profile, trusted CA and deployed assets are in scope for credential protection. Same-origin scripts can issue privileged requests. HttpOnly limits script access to the cookie but cannot protect a compromised console. Use trusted builds, strict origin checks, a required custom header, no CORS grants and text-only metadata rendering. Close shared sessions explicitly. Restart after rotating the administrator credential. The bearer API ignores browser cookies. No browser access to node credentials, encryption keys, SQLite or internal APIs is required.
 
@@ -22,7 +27,7 @@ See [ADR 0015](../adr/0015-replication.md) for the current contract. The origina
 
 - **Single-Administrator Model:** One admin credential/identity governs `/api/v1/`.
   - **CLI:** Reads token from `~/.config/meshdrive/credentials.toml` (`0600` permissions) or `MESHDRIVE_TOKEN` env var (never CLI flags, avoiding `ps` leakage).
-  - **Web UI:** Same-origin `HttpOnly; SameSite=Lax` session cookie (`Secure` when HTTPS is enabled) + `X-CSRF-Token` header on mutations. Vite dev server proxies `/api` to the coordinator so same-origin semantics hold in development.
+  - **Web UI:** Same-origin `HttpOnly; SameSite=Strict` secure cookie, required browser header and origin checks. The coordinator serves the development build over HTTPS.
   - **Storage Nodes:** Distinct per-node bearer tokens stored hashed (e.g., Argon2id or SHA-256 of high-entropy 256-bit random token) on the node and coordinator.
 - **Network Transport:** Coordinator binds `127.0.0.1` by default. Multi-machine LAN deployments require TLS (reverse proxy or native `rustls`) for both `/api/v1/` and `/internal/v1/`.
 - **Secret Redaction:** `tracing` layers and `Debug` impls redact tokens, cookies, and keys (`[REDACTED]`).
@@ -45,6 +50,6 @@ See [ADR 0015](../adr/0015-replication.md) for the current contract. The origina
 | **Storage / Resource Exhaustion** | Disk, RAM, FDs | Client ↔ Coord ↔ Node | DoS / ENOSPC | Body limits, 4 MiB streaming, semaphores, reservations, node quota `507` | Phase 11 & 12 stress tests |
 | **Replay / Duplicate Upload** | File state | Client ↔ Coordinator | Duplicate files | `Idempotency-Key` + unique active filenames | Phase 3 & 5 tests |
 | **SSRF via Node Enrollment** | Internal LAN services | Admin → Coord → Network | Probing internal endpoints | Admin-only enrollment, URL validation, HTTP redirects disabled | Phase 4 & 11 tests |
-| **CSRF / XSS** | Browser session | Browser ↔ Web UI | Unauthorized actions | `HttpOnly` + `SameSite=Lax` + `X-CSRF-Token`; React escaping + CSP | Phase 9 & 11 tests |
+| **CSRF / XSS** | Browser session | Browser ↔ Web UI | Unauthorized actions | Secure HttpOnly Strict cookie, custom header, exact mutation origin, React escaping and CSP | Phase 9 & 11 tests |
 | **Unsafe GC / Maintenance** | Chunk generations | Admin → Coord → Node | Accidental data loss | Dry-run plan, `--confirm`, `DELETING` tombstone, `ChunkGenerationId` | Phase 7 & 11 tests |
 | **Encryption Key Loss** | `master.key` | Host operations | Permanent data loss | Explicit backup/restore procedures & warnings | Operational discipline (MVP limitation) |

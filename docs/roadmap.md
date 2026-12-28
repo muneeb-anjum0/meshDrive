@@ -22,9 +22,9 @@
 | **6** | **Done** | Encryption & data protection | Phase 5 | XChaCha20-Poly1305 v1 envelope, `master.key`, `zeroize`, secret redaction | Nodes store ciphertext; tamper rejected |
 | **7** | **Done** | Recovery, repair & reconciliation | Phase 6 | Grace periods, repair jobs, node drain, metadata-only orphan classification | Survives 1-node loss; repair restores RF |
 | **8** | **Done** | CLI and reusable Rust SDK | Phase 7 | Full `meshdrive` Clap CLI, `--json`, progress, atomic download | All API ops work; no partial downloads |
-| **9** | In progress | Complete web interface | Phase 8, Node | React, TypeScript, Vitest and Playwright | Real data and verified workflow parity |
+| **9** | Implemented locally | Complete web interface | Phase 8, Node | React, TypeScript, Vitest and Playwright | Real data and verified workflow parity |
 | **9.1** | Implemented locally | [Browser foundation](phases/phase-09.1-report.md) | Phase 8.3 | Same-origin sessions, shell and real overview | Secure cluster browser tests |
-| **9.2** | Planned | Complete administration workflows | Phase 9.1 | Files, transfers, nodes, recovery and supported settings | Verify outcomes, confirmations and accessibility |
+| **9.2** | Implemented locally | [Web management console](phases/phase-09.2-report.md) | Phase 9.1 | Files, transfers, nodes, recovery and supported settings | Verify outcomes, confirmations and accessibility |
 | **10** | Planned | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
 | **11** | Planned | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
 | **12** | Planned | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |
@@ -46,7 +46,7 @@ Phase 7 includes verified replica repair and drain validation. Physical garbage 
 
 ## 3. Phase 8.3 follow-up
 
-The [Phase 8.3 assessment](phases/phase-08.3-report.md) is complete. It was a limited review of existing controls, not a comprehensive vulnerability audit. The [recommendation register](phases/phase-08.3-report.md#11-prioritized-recommendations) remains open. Priorities describe scheduling. Phase 9.1 establishes sessions and request checks under [ADR 0019](adr/0019-browser-console.md). Phase 9.2 retains workflow-specific checks, rendering and transfer requirements.
+The [Phase 8.3 assessment](phases/phase-08.3-report.md) is complete. It was a limited review of existing controls, not a comprehensive vulnerability audit. The [recommendation register](phases/phase-08.3-report.md#11-prioritized-recommendations) remains open. Priorities describe scheduling. Phase 9.1 establishes sessions and request checks under [ADR 0019](adr/0019-browser-console.md). Phase 9.2 implements the management screens. Before release, review the hosted run, test assistive technology and other browser engines, and reassess large-file streaming destinations. Keep the CLI path for atomic publication. Investigate the intermittent TCP corruption test and track the existing Chrono warning.
 
 | Target | References | Outstanding work |
 | --- | --- | --- |

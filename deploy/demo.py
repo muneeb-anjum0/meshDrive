@@ -13,7 +13,10 @@ parser.add_argument("--legacy", action="store_true", help="INSECURE plaintext co
 parser.add_argument("--recovery",action="store_true",help="exercise secure recovery policy")
 parser.add_argument("--cli", action="store_true", help="exercise the secure CLI and recovery")
 parser.add_argument("--web", type=Path, help="copy a trusted Vite build into a secure --cluster lab")
+parser.add_argument("--defer-node3", action="store_true", help="leave the last secure web lab node provisioned for browser enrollment")
 args = parser.parse_args()
+if args.defer_node3 and not args.web:
+    parser.error("--defer-node3 requires --web")
 if args.web and (not args.cluster or args.legacy or args.rf1):
     parser.error("--web requires a secure --cluster")
 if args.cli:
@@ -421,6 +424,8 @@ def run():
         cli("init", "--endpoint", f"https://127.0.0.1:{ports['c']}", "--ca-cert", root/"ca.pem")
         cli("login", "--token-file", root/"c/state/admin.token")
     for n, identity in ids.items():
+        if args.defer_node3 and n == "node3":
+            continue
         endpoint = f"{scheme}://{n}:9000" if docker else f"{scheme}://{host(n)}:{ports[n]}"
         state = Path("/data") if docker else root/"c"
         if args.cli:
@@ -431,7 +436,7 @@ def run():
             continue
         wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain="same-host",
              endpoint_url=endpoint, outbound_credential_ref=str(state/"state/credentials"/identity))))
-    healthy = lambda: call("cluster")["eligible_nodes"] == 3
+    healthy = lambda: call("cluster")["eligible_nodes"] == (2 if args.defer_node3 else 3)
     wait(healthy)
     if secure:
         assert all((root/n/"server.key").stat().st_mode & 0o077 == 0 for n in services)

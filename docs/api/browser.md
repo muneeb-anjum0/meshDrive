@@ -17,11 +17,11 @@ All rows require the [browser header and origin checks](../adr/0019-browser-cons
 
 ## Existing API
 
-The first two paths are public and absolute. Prefix **every other path** with `/api/v1` and send the administrator bearer. Protected operations share 401 for failed authentication, 503 for unavailable service and 500 for internal or integrity errors. The error column lists additional relevant cases. Malformed inputs can also trigger framework rejections including 400, 415 or 422. Only the browser routes above are enabled. Phase 9.2 rows describe future integration against the existing handlers.
+The first two paths are public and absolute. Prefix **every other path** with `/api/v1` and send the administrator bearer. Protected operations share 401 for failed authentication, 503 for unavailable service and 500 for internal or integrity errors. The error column lists additional relevant cases. Malformed inputs can also trigger framework rejections including 400, 415 or 422. For the console, use the same methods and suffixes with **`/browser` instead of `/api/v1`**, a session cookie and the browser checks above. For example, `PATCH /browser/files/{id}` renames a file. The two public paths stay absolute. Phase 9.2 adds listing, inspection, rename, logical deletion, verification, node administration, transfer history and recovery. The session routes remain separate. Job detail returns the job fields at the top level plus nullable source and destination IDs. Cursor lists request one extra record and advance after the last displayed ID.
 
 | Operation | Method and path | Input | Success | Errors | Browser ownership |
 | --- | --- | --- | --- | --- | --- |
-| Liveness | GET /health | None | 200 HealthResponse | Transport failure | 9.2 diagnostics |
+| Liveness | GET /health | None | 200 HealthResponse | Transport failure | Public probe |
 | Readiness | GET /ready | None | 200 ReadinessResponse | 503 | 9.1 restart test |
 | Overview | GET /cluster | None | 200 ClusterSummaryResponse | Shared | 9.1 shared handler |
 | List or search | GET /files | limit, offset, search | 200 FileListResponse | 400 | 9.2 |
@@ -65,7 +65,7 @@ stateDiagram-v2
   Uncertain --> Committed: authoritative reconciliation
 ```
 
-A sent body proves no commit. Check returned identity, size, state and any expected digest. Reconcile ambiguous results with file and transfer records. No percentage is appropriate without measured progress. Phase 9.1 tests a small Unicode-named file against the real handlers. Interactive progress and reconciliation belong to 9.2.
+A sent body proves no commit. Check returned identity, size, state and any expected digest. Reconcile ambiguous results with file and transfer records. No percentage is appropriate without measured progress. The console sends a hex name, expected size and optional RF. It checks committed state, ID format, name, size and minimum requested copies. It does not supply a digest or idempotency key. The upload response lacks an upload ID, so matching a name alone is inconclusive.
 
 ```mermaid
 flowchart TD
@@ -77,4 +77,4 @@ flowchart TD
   Complete --> Managed[Browser save outcome may be unknown]
 ```
 
-The coordinator checks physical payloads, authenticated content and plaintext integrity. A failure can interrupt a 200 stream. Check Content-Length and X-MeshDrive-File-Digest against metadata. A matching header alone does not independently verify bytes. The test compares known bytes and header, without a browser BLAKE3 implementation. Treat output as data. The browser header requires fetch, so a direct navigation cannot download. Prefer a backpressured stream to a supported writable destination. For browsers without that capability, bound any Blob fallback and direct large transfers to the SDK until an appropriate save path exists. Avoid buffering full large files for hashing. A save prompt cannot establish atomic no-clobber publication or directory sync. Cancellation stops local consumption only. No cross-browser file-system guarantee is claimed.
+The coordinator checks physical payloads, authenticated content and plaintext integrity. A failure can interrupt a 200 stream. Check Content-Length and X-MeshDrive-File-Digest against metadata. A matching header alone does not independently verify bytes. The console independently computes BLAKE3 incrementally and compares it to metadata before requesting a save. It buffers at most 64 MiB of payload per download for a Blob. Browser copies may add memory overhead. Treat output as data. The browser header requires fetch, so a direct navigation cannot download. Use the CLI or SDK above the browser limit. A save prompt cannot establish atomic no-clobber publication or directory sync. Cancellation stops local consumption only. No cross-browser file-system guarantee is claimed.

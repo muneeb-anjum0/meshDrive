@@ -4,6 +4,7 @@
 
 # Frontend
 /apps/web/test-results/
+/apps/web/visual-baselines/
 /apps/web/playwright-report/
 /apps/web/node_modules/
 /apps/web/dist/

@@ -10,5 +10,5 @@
     "types": ["node", "vite/client"],
     "skipLibCheck": false
   },
-  "include": ["src", "e2e"]
+  "include": ["src", "e2e", "visual", "playwright.visual.ts"]
 }

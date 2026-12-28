@@ -3,7 +3,7 @@ import { Navigate, useLocation } from "react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, KeyRound, ShieldCheck } from "lucide-react";
 import { api, RequestError } from "./api";
-import { Brand, Topology, Failure, Loading } from "./components";
+import { Brand, Disk, Failure, Loading } from "./components";
 import { Shell } from "./shell";
 const key = ["session"];
 function Login({
@@ -48,7 +48,7 @@ function Login({
     <main className="login">
       <section className="art">
         <Brand />
-        <Topology />
+        <Disk />
         <div>
           <strong>Distributed storage</strong>
           <p>Encrypted chunks, replicated across independent nodes.</p>

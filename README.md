@@ -4,7 +4,7 @@ MeshDrive pools storage from independent Rust daemons behind a single coordinato
 
 ## Web console
 
-The optional [Phase 9.1 console](docs/development/web.md) supports administrator sign-in, a live coordinator snapshot and sign-out. File and node workflows remain available through the CLI. See the [session design](docs/adr/0019-browser-console.md) before enabling the console.
+The optional [web console](docs/development/web.md) runs at `/console/` on the coordinator's HTTPS listener. After sign-in, inspect the cluster, manage files and nodes, review uploads and evaluate replica protection. Activity combines snapshots and Settings shows read-only deployment details. Browser downloads verify BLAKE3 up to 64 MiB. Use the CLI for larger files or atomic publication. See the [Phase 9.2 verification report](docs/phases/phase-09.2-report.md). See the [session design](docs/adr/0019-browser-console.md) before enabling the console.
 
 ## Using the CLI
 
@@ -260,7 +260,7 @@ The last two runs provision disposable secure clusters, exercise the installed p
 
 ## Roadmap
 
-Phases 0 through 8 cover the design, local engine, coordinator, authenticated nodes, replication, encryption, automated recovery, the CLI and the reusable Rust SDK. Phase 9.1 adds the browser foundation. Full web workflows, hardening, failure tests, benchmarking and packaging follow.
+Phases 0 through 8 cover the design, local engine, coordinator, authenticated nodes, replication, encryption, automated recovery, the CLI and the reusable Rust SDK. Phase 9 adds the browser foundation and management workflows. Hardening, failure tests, benchmarking and packaging follow.
 
 ## Future architecture (Phases 9–13)
 

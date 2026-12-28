@@ -67,3 +67,25 @@ flowchart TB
 ```
 
 The Compose helper copies the build to `c/web` under the existing coordinator mount and writes the origin into its configuration. Nodes receive no assets. The lab uses one host and short-lived certificates. It is not a production deployment prescription.
+
+## Checking changes to the console
+
+After building, run these commands from `apps/web`. Use an empty, private screenshot directory. The environment variable enables full-page captures of a disposable lab, including operational identifiers.
+
+```bash
+MESHDRIVE_SCREENSHOTS="$(mktemp -d)" npm run test:e2e
+CHROMIUM_PATH=/opt/microsoft/msedge/msedge npm run test:e2e
+npm audit
+```
+
+The suite supplies `--defer-node3` to the secure web lab. This provisions the third identity and leaves enrollment to the UI. The regular lab still registers all three nodes. The test holds a request to exercise expiry and drops a response after a real commit. Interruption and restart tests deliberately stop this lab's coordinator.
+
+For a separate visual comparison, use the same Playwright browser, OS and fonts each time. The login fixture serves the production bundle locally and supplies an anonymous session. It fixes locale, time zone, device scale and motion preference.
+
+```bash
+npm run test:visual -- --update-snapshots
+# Inspect visual-baselines/linux before accepting the reference.
+npm run test:visual
+```
+
+Generate references on a reviewed build once, then rebuild changes and run the comparison without updating. Store reviewed baselines outside Git if sharing between machines. This local check covers login at four sizes. Authenticated views use real records and manual screenshot review.

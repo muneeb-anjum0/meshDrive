@@ -7,19 +7,22 @@
   },
   "scripts": {
     "dev": "vite build --watch --emptyOutDir=false",
-    "format": "prettier --check src e2e package.json tsconfig.json *.js index.html",
-    "lint": "eslint src e2e",
+    "format": "prettier --check src e2e visual playwright.visual.ts package.json tsconfig.json *.js index.html",
+    "lint": "eslint src e2e visual playwright.visual.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run src",
     "build": "npm run typecheck && vite build",
+    "test:visual": "playwright test --config playwright.visual.ts",
     "test:e2e": "playwright test e2e --workers=1"
   },
   "dependencies": {
+    "@noble/hashes": "2.5.1",
     "@tanstack/react-query": "5.109.0",
     "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "react-router": "8.5.5"
+    "react-router": "8.5.5",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

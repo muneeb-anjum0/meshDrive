@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes, Link, useLocation } from "react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   LayoutDashboard,
   Folder,
@@ -8,18 +7,35 @@ import {
   ArrowLeftRight,
   ShieldCheck,
   Activity,
-  Settings,
-  RefreshCw,
+  Settings as Cog,
   Menu,
   Database,
   Layers,
   Network,
   UserRound,
   HeartPulse,
+  ArrowUpRight,
+  Plus,
+  ChevronRight,
 } from "lucide-react";
-import { Brand, Failure, Loading, ConfirmLogout } from "./components";
-import { api, RequestError } from "./api";
+import {
+  Brand,
+  ConfirmLogout,
+  Title,
+  Refresh,
+  Result,
+  Disk,
+  Status,
+  Empty,
+} from "./components";
+import { cluster, listing, useData } from "./data";
+import { nodes } from "./contracts";
 import { bytes, copies } from "./format";
+import { Files } from "./files";
+import { Nodes } from "./nodes";
+import { Repairs, Transfers, Snapshot, Settings } from "./operations";
+import { TransferProvider, LocalTasks } from "./queue";
+import { Evidence } from "./evidence";
 const links = [
   ["", "Overview", LayoutDashboard],
   ["files", "Files", Folder],
@@ -27,108 +43,154 @@ const links = [
   ["transfers", "Transfers", ArrowLeftRight],
   ["repairs", "Replication & repair", ShieldCheck],
   ["activity", "Activity", Activity],
-  ["settings", "Settings", Settings],
+  ["settings", "Settings", Cog],
 ] as const;
+function Topology() {
+  const q = useData(listing("nodes", 0), nodes);
+  return (
+    <section className="panel topology">
+      <div className="bar">
+        <h2>
+          <Network />
+          Storage topology
+        </h2>
+        <Link to="/nodes">
+          All nodes
+          <ArrowUpRight />
+        </Link>
+      </div>
+      <Result q={q}>
+        {(d) => (
+          <div className="diagram">
+            <div className="hub">
+              <span className="pixel" />
+              Coordinator
+            </div>
+            <div className="branches">
+              {d.nodes.slice(0, 5).map((n) => (
+                <Link key={n.node_id} to={"/nodes?id=" + n.node_id}>
+                  <Disk mini />
+                  <b>{n.display_name}</b>
+                  <Status value={n.observed_health} />
+                </Link>
+              ))}
+            </div>
+            {d.total > 5 && (
+              <small>First five of {d.total} registered nodes</small>
+            )}
+          </div>
+        )}
+      </Result>
+    </section>
+  );
+}
 function Overview() {
-  const client = useQueryClient();
-  const result = useQuery({
-    queryKey: ["admin", "cluster"],
-    queryFn: ({ signal }) => api.cluster(signal),
-    retry: false,
-    refetchOnWindowFocus: false,
-  });
-  const { data, error } = result;
+  const [staleAt, setStaleAt] = useState(0);
+  const q = useData("cluster", cluster);
   useEffect(() => {
-    if (error instanceof RequestError && error.kind === "expired")
-      client.setQueryData(["session"], null);
-  }, [error, client]);
-  if (result.isFetching) return <Loading />;
-  if (!data || error)
-    return <Failure error={error} retry={() => result.refetch()} />;
-  const { replication: r, recovery: j } = data;
+    const at = q.dataUpdatedAt;
+    if (!at) return;
+    const timer = setTimeout(
+      () => setStaleAt(at),
+      Math.max(0, at + 60000 - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [q.dataUpdatedAt]);
   return (
     <>
-      <div className="title">
-        <div>
-          <h1>Cluster overview</h1>
-          <p>Updated {new Date(result.dataUpdatedAt).toLocaleTimeString()}</p>
-        </div>
-        <button onClick={() => result.refetch()}>
-          <RefreshCw size={16} />
-          Refresh
-        </button>
-      </div>
-      <section className="connection">
-        <Network />
-        <div>
-          <h2>Coordinator connected</h2>
-          <p>{location.host}</p>
-        </div>
-        <span>
-          {data.storage_mode === "remote_cluster"
-            ? "Remote cluster"
-            : "Unknown mode"}
-        </span>
-      </section>
-      <div className="metrics">
-        {(
-          [
-            [Server, "Registered nodes", data.total_nodes],
-            [HeartPulse, "Eligible nodes", data.eligible_nodes],
-            [
-              Layers,
-              "Default replication",
-              copies(data.effective_replication_factor),
-            ],
-            [Database, "Generations", r.generations],
-          ] as const
-        ).map(([Icon, label, value]) => (
-          <article key={label}>
-            <Icon />
-            <p>{label}</p>
-            <strong>{value}</strong>
-          </article>
-        ))}
-      </div>
-      {!data.total_nodes && <p role="status">No storage nodes registered.</p>}
-      <div className="panels">
-        {(
-          [
-            [
-              "Replica protection",
-              {
-                "Confirmed replicas": r.confirmed,
-                "Under-replicated generations": r.under_replicated,
-                "Missing replicas": r.missing,
-                "Corrupt replicas": r.corrupt,
-                "Reserved storage": bytes(r.reserved_bytes),
-              },
-            ],
-            [
-              "Recovery",
-              {
-                "Unavailable nodes": data.unavailable_nodes,
-                "Draining nodes": j.draining,
-                "Pending jobs": j.pending,
-                "Running jobs": j.running,
-                "Blocked jobs": j.blocked,
-              },
-            ],
-          ] as const
-        ).map(([name, rows]) => (
-          <section key={name}>
-            <h2>{name}</h2>
-            <dl>
-              {Object.entries(rows).map(([k, v]) => (
-                <div key={k}>
-                  <dt>{k}</dt>
-                  <dd>{v}</dd>
-                </div>
+      <Title
+        name="Cluster overview"
+        summary={
+          q.dataUpdatedAt
+            ? "Snapshot · " + new Date(q.dataUpdatedAt).toLocaleString()
+            : "Coordinator observations"
+        }
+      >
+        <Refresh />
+        <Link className="button primary" to="/files?upload=1">
+          <Plus />
+          Upload files
+        </Link>
+      </Title>
+      <Result q={q}>
+        {(data) => (
+          <>
+            <div className="strip">
+              {staleAt === q.dataUpdatedAt ? (
+                <span className="badge warn">
+                  Snapshot over 1 minute old · Refresh
+                </span>
+              ) : (
+                <span className="badge good">Coordinator connected</span>
+              )}
+              <span className="muted">{location.host}</span>
+              <Link to="/repairs">
+                View repairs
+                <ArrowUpRight />
+              </Link>
+            </div>
+            <div className="metrics">
+              {(
+                [
+                  [Server, "Registered nodes", data.total_nodes],
+                  [HeartPulse, "Eligible nodes", data.eligible_nodes],
+                  [
+                    Layers,
+                    "Default replication",
+                    copies(data.effective_replication_factor),
+                  ],
+                  [Database, "Generations", data.replication.generations],
+                ] as const
+              ).map(([Icon, label, v]) => (
+                <article
+                  key={label}
+                  title={
+                    {
+                      "Default replication":
+                        "RF is the target number of copies on distinct nodes.",
+                      "Registered nodes":
+                        "Node records retained by the coordinator.",
+                      "Eligible nodes":
+                        "Healthy, active nodes. Each write also needs enough space.",
+                      Generations:
+                        "Stored versions of chunks that may be shared across files.",
+                    }[label]
+                  }
+                >
+                  <span>
+                    <Icon />
+                    {label}
+                  </span>
+                  <strong>{v}</strong>
+                </article>
               ))}
-            </dl>
-          </section>
-        ))}
-      </div>
+            </div>
+            {data.total_nodes ? (
+              <Topology />
+            ) : (
+              <Empty title="No storage nodes registered.">
+                <Link to="/nodes">Register a storage node</Link>
+              </Empty>
+            )}
+            <Evidence data={data} />
+            <details>
+              <summary>How to read this snapshot</summary>
+              <p>
+                Replication factor (RF) is the target number of copies on
+                distinct nodes. Eligible nodes are healthy and active. Placement
+                also checks capacity. Deduplication lets files share stored
+                chunk generations. A receipt records a confirmed write, not a
+                recent integrity check.
+              </p>
+              <p>
+                Current reservations: {bytes(data.replication.reserved_bytes)}.
+                This is a placement charge, not cluster capacity. Refresh to
+                check for changes.
+              </p>
+            </details>
+          </>
+        )}
+      </Result>
     </>
   );
 }
@@ -139,69 +201,79 @@ export function Shell({ logout }: { logout: () => void }) {
     document.querySelector("main")?.focus();
   }, [route.pathname]);
   return (
-    <div className="shell">
-      <aside>
-        <div className="bar">
-          <Brand />
-          <button
-            className="menu"
-            aria-label="Navigation"
-            aria-expanded={open}
-            onClick={() => setOpen(!open)}
-          >
-            <Menu />
-          </button>
-        </div>
-        <nav className={open ? "open" : ""}>
-          {links.map(([path, label, Icon]) => (
-            <NavLink
-              key={path}
-              to={"/" + path}
-              end
-              onClick={() => setOpen(false)}
+    <TransferProvider>
+      <div className="shell">
+        <aside>
+          <div className="bar">
+            <Brand />
+            <button
+              className="menu icon"
+              aria-label="Navigation"
+              aria-expanded={open}
+              onClick={() => setOpen(!open)}
             >
-              <Icon size={18} />
-              {label}
-            </NavLink>
-          ))}
-        </nav>
-      </aside>
-      <div className="workspace">
-        <header>
-          <span>Storage console</span>
-          <UserRound size={17} /> Administrator{" "}
-          <ConfirmLogout confirm={logout} />
-        </header>
-        <main tabIndex={-1}>
-          <Routes>
-            <Route index element={<Overview />} />
-            {links.slice(1).map(([path, label]) => (
+              <Menu />
+            </button>
+          </div>
+          <nav className={open ? "open" : ""}>
+            {links.map(([path, label, Icon]) => (
+              <div key={path}>
+                {(path === "" || path === "repairs" || path === "settings") && (
+                  <small className="cap">
+                    {path === ""
+                      ? "Workspace"
+                      : path === "repairs"
+                        ? "Operations"
+                        : "System"}
+                  </small>
+                )}
+                <NavLink to={"/" + path} end onClick={() => setOpen(false)}>
+                  <Icon />
+                  {label}
+                </NavLink>
+              </div>
+            ))}
+          </nav>
+          <div className="sidebar-end">
+            <ShieldCheck />
+            HTTPS session
+          </div>
+        </aside>
+        <div className="workspace">
+          <header>
+            <span>
+              Console <ChevronRight />{" "}
+              <b>
+                {links.find(([p]) => route.pathname === "/" + p)?.[1] ??
+                  "Unknown"}
+              </b>
+            </span>
+            <UserRound />
+            Administrator <ConfirmLogout confirm={logout} />
+          </header>
+          <main tabIndex={-1} key={route.pathname}>
+            <LocalTasks />
+            <Routes>
+              <Route index element={<Overview />} />
+              <Route path="files" element={<Files />} />
+              <Route path="nodes" element={<Nodes />} />
+              <Route path="transfers" element={<Transfers />} />
+              <Route path="repairs" element={<Repairs />} />
+              <Route path="activity" element={<Snapshot />} />
+              <Route path="settings" element={<Settings logout={logout} />} />
               <Route
-                key={path}
-                path={path}
+                path="*"
                 element={
                   <>
-                    <h1>{label}</h1>
-                    <p>
-                      Planned for Phase 9.2. This view is not available yet.
-                    </p>
+                    <h1>Page not found</h1>
                     <Link to="/">Back to overview</Link>
                   </>
                 }
               />
-            ))}
-            <Route
-              path="*"
-              element={
-                <>
-                  <h1>Page not found</h1>
-                  <Link to="/">Back to overview</Link>
-                </>
-              }
-            />
-          </Routes>
-        </main>
+            </Routes>
+          </main>
+        </div>
       </div>
-    </div>
+    </TransferProvider>
   );
 }

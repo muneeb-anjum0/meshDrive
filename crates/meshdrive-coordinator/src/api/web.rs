@@ -297,7 +297,17 @@ pub(crate) fn routes(state: AppState, config: WebConfig) -> Router {
     };
     let data = Router::new()
         .route("/cluster", get(cluster_summary))
-        .route("/files", post(upload_file))
+        .route("/files", get(list_files).post(upload_file))
+        .route(
+            "/files/{id}",
+            get(inspect_file).patch(rename_file).delete(delete_file),
+        )
+        .route("/files/{id}/verify", post(verify_file))
+        .route("/nodes", get(list_nodes).post(enroll_node))
+        .route("/nodes/{id}", get(get_node))
+        .route("/transfers", get(list_transfers))
+        .route("/transfers/{id}", get(get_transfer))
+        .merge(crate::recovery_api::routes())
         .route("/files/{id}/download", get(download_file))
         .route_layer(middleware::from_fn_with_state(
             console.clone(),

@@ -1,5 +1,9 @@
 # Testing & Benchmarking Strategy
 
+## Phase 9 console
+
+Follow the [web procedure](../development/web.md) on a temporary secure cluster. The frontend job runs the existing locked install, static checks, Vitest, build and real Chromium integration. The [Phase 9.2 report](../phases/phase-09.2-report.md) records separate Edge and visual checks. Test contracts with invalid and incomplete records, interrupted streams and known digests. Exercise mutation outcomes through the UI and check the resulting coordinator state. Include lost acknowledgements, denied retirement, expiry and restart. Keep the anonymous screenshot fixture separate from integration. A screenshot alone cannot establish a successful write.
+
 ## Phase 8 implementation
 
 After `cargo test --workspace --locked` and `cargo build --workspace --locked` run `python3 deploy/test_cli.py` for TLS failures, timeout, credential isolation, publication and signal tests. Then run `python3 deploy/demo.py --cli` and `python3 deploy/demo.py --cli --docker` to check real commits, recovery, retirement and shared content. See the [acceptance matrix](../phases/phase-08-report.md).
