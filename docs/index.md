@@ -1,5 +1,7 @@
 # MeshDrive Documentation Index
 
+[Phase 8.2 dependency and CI review](phases/phase-08.2-report.md) · [Phase 8.1 database corrections](phases/phase-08.1-report.md)
+
 [CLI reference](cli/commands.md) · [API coverage](cli/api.md) · [Client architecture](architecture/client.md) · [ADR 0018](adr/0018-client.md) · [Phase 8 report](phases/phase-08-report.md)
 
 [Recovery operations](architecture/recovery-repair.md) · [ADR 0017](adr/0017-automatic-recovery.md) · [Phase 7 report](phases/phase-07-report.md)

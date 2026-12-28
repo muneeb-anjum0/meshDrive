@@ -1,5 +1,16 @@
 # Development Environment & Phase 1 Setup Plan
 
+## Dependency and CI checks
+
+Use Rust 1.100.1 from `rust-toolchain.toml`. To match CI, install the audit tool with
+`cargo install cargo-audit --version 0.23.0 --locked` and run `cargo audit` from the root.
+Check both the warnings and the exit status. The [Phase 8.2 review](../phases/phase-08.2-report.md)
+explains the Chrono warning and the timestamp formats a replacement must preserve.
+
+Checkout runs on Node 24 on the GitHub-hosted Ubuntu runner. When updating the pinned
+commit in `.github/workflows/ci.yml`, verify the SHA against the official release and
+update the version comment alongside it.
+
 ## Phase 8 implementation
 
 The Linux CLI uses /proc/self/fd for pinned-directory publication. Build with `cargo build --workspace --locked`. Use `cargo test --locked -p meshdrive-client -p meshdrive-cli` for the standalone packages and `python3 deploy/test_cli.py` for local TLS tests with OpenSSL and Python 3.
