@@ -39,5 +39,20 @@ Phase 7 includes verified replica repair and drain validation. Physical garbage 
 3. **Metadata & Key Dependency:** Losing SQLite DB or `master.key` without backups permanently loses access to stored chunks.
 4. **Not Zero-Knowledge:** Coordinator processes plaintext and stores `PlaintextDigest` in SQLite (revealing chunk equality).
 5. **Single-Admin Auth:** No multi-tenancy, per-user quotas, or public sharing links in MVP.
-6. **Conservative GC:** Physical reclamation is manual/explicit in MVP (`maintenance gc --dry-run/--execute`) rather than aggressive automatic deletion.
+6. **Physical garbage collection:** Logical deletion leaves physical generations in place. Reclamation remains deferred pending separate lifecycle and recovery guarantees.
 7. **Local Docker Simulation:** Multi-container tests on one disk do not protect against physical host/disk failure.
+
+## 3. Phase 8.3 follow-up
+
+The [Phase 8.3 assessment](phases/phase-08.3-report.md) is complete. It was a limited review of existing controls, not a comprehensive vulnerability audit. The [recommendation register](phases/phase-08.3-report.md#11-prioritized-recommendations) remains open. Priorities describe scheduling. Phase 9 remains planned.
+
+| Target | References | Outstanding work |
+| --- | --- | --- |
+| Phase 9 design | P1-01 through P1-03, P1-07 | Approve browser authentication, session expiry and invalidation, request protection and credential handling before privileged workflows. Document operator responsibilities and test the agreed protections. |
+| Phase 9 implementation | P1-04 through P1-06 | Keep coordinator authorization authoritative. Test safe metadata rendering, administrative confirmations, transfer verification and uncertain outcomes. Explain logical deletion and browser publication limits. |
+| Phase 10 operations | P2-01 through P2-04 | Rehearse coordinated backups, isolated restoration and offline key recovery. Monitor certificate expiry and document renewal, credential inventory, replacement and revocation. |
+| Phase 10 maintenance | P2-05 and P2-06 | Plan Chrono replacement against historical timestamp fixtures. Verify and pin remaining CI actions to full commit SHAs and confirm hosted CI. |
+| Phase 10 observability | P2-07 through P2-09 | Define structured operational events, health reporting, deployment baselines, metadata protections and measurable availability and recovery objectives. |
+| Phase 11 verification | P2-10 through P2-14 | Verify independent hosts, restoration and restart, sustained concurrency, long-running recovery, browser authorization and authentication, and supported-platform procedures. |
+| Phase 12 measurements | R10 | Measure sustained workloads and resource pressure against reproducible baselines. |
+| Longer term | P3 | Revisit roles if scope expands, automated key management, safe physical collection and coordinator availability using operational evidence. |

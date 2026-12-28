@@ -1,5 +1,7 @@
 # MeshDrive Documentation Index
 
+[Phase 8.3 defensive engineering assessment](phases/phase-08.3-report.md) · [Outstanding recommendations](roadmap.md#3-phase-83-follow-up)
+
 [Phase 8.2 dependency and CI review](phases/phase-08.2-report.md) · [Phase 8.1 database corrections](phases/phase-08.1-report.md)
 
 [CLI reference](cli/commands.md) · [API coverage](cli/api.md) · [Client architecture](architecture/client.md) · [ADR 0018](adr/0018-client.md) · [Phase 8 report](phases/phase-08-report.md)
