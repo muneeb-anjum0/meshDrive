@@ -2,7 +2,7 @@
 
 ## Phase 8 implementation
 
-The [Rust client and CLI](client.md) access the secure coordinator through its versioned HTTP API. The browser interface remains planned.
+The [Rust client and CLI](client.md) access the secure coordinator through its versioned HTTP API. The optional [Phase 9.1 console](../adr/0019-browser-console.md) uses session-protected routes on the same HTTPS listener.
 
 ## Phase 7 implementation
 

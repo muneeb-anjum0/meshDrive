@@ -2,6 +2,10 @@
 
 MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. The coordinator encrypts each new chunk generation once and places identical ciphertext on distinct storage nodes. Clients and nodes use TLS 1.3 with separate bearer credentials. The coordinator sees plaintext and keeps filenames, lengths and BLAKE3 digests in SQLite.
 
+## Web console
+
+The optional [Phase 9.1 console](docs/development/web.md) supports administrator sign-in, a live coordinator snapshot and sign-out. File and node workflows remain available through the CLI. See the [session design](docs/adr/0019-browser-console.md) before enabling the console.
+
 ## Using the CLI
 
 Build the daemons and install the command from the repository root on Linux. This example creates a new secure Compose lab and an isolated CLI profile. It needs Docker Compose, Python 3, OpenSSL 3 and the Rust toolchain pinned in this repo.
@@ -256,7 +260,7 @@ The last two runs provision disposable secure clusters, exercise the installed p
 
 ## Roadmap
 
-Phases 0 through 8 cover the design, local engine, coordinator, authenticated nodes, replication, encryption, automated recovery, the CLI and the reusable Rust SDK. Web, hardening, failure tests, benchmarking and packaging follow.
+Phases 0 through 8 cover the design, local engine, coordinator, authenticated nodes, replication, encryption, automated recovery, the CLI and the reusable Rust SDK. Phase 9.1 adds the browser foundation. Full web workflows, hardening, failure tests, benchmarking and packaging follow.
 
 ## Future architecture (Phases 9–13)
 
@@ -266,7 +270,7 @@ flowchart TB
     WEB["React Web UI"]
 
     CLI -->|"/api/v1/ (Bearer)"| COORD
-    WEB -->|"/api/v1/ (Cookie + CSRF)"| COORD
+    WEB -->|"/browser/ (Cookie + origin checks)"| COORD
 
     subgraph COORD["MeshDrive Coordinator (Rust + Axum)"]
         CORE["Chunking · BLAKE3 · XChaCha20-Poly1305 · Placement · Repair"]

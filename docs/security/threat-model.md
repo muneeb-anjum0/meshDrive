@@ -1,5 +1,11 @@
 # Security Architecture & Threat Model
 
+## Phase 9.1 browser boundary
+
+[ADR 0019](../adr/0019-browser-console.md) supersedes the draft browser authentication design below. Enable the console only on a trusted dedicated HTTPS host. The administrator, browser profile, trusted CA and deployed assets are in scope for credential protection. Same-origin scripts can issue privileged requests. HttpOnly limits script access to the cookie but cannot protect a compromised console. Use trusted builds, strict origin checks, a required custom header, no CORS grants and text-only metadata rendering. Close shared sessions explicitly. Restart after rotating the administrator credential. The bearer API ignores browser cookies. No browser access to node credentials, encryption keys, SQLite or internal APIs is required.
+
+The overview is a snapshot. Disconnects can leave operations uncertain. Follow the [transfer and request rules](../api/browser.md). Future browser controls, including broader operational abuse controls, must be evaluated separately.
+
 ## Phase 7 implementation
 
 A storage node may lie about publication. Repair checks the receipt and authenticates a full readback. This still cannot prove future retention. See [recovery](../architecture/recovery-repair.md).

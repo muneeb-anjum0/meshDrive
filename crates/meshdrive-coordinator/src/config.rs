@@ -65,6 +65,8 @@ impl StorageMode {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoordinatorConfig {
+    /// Optional same-origin HTTPS console.
+    pub web: Option<WebConfig>,
     /// Automated secure remote maintenance.
     #[serde(default)]
     pub recovery: RecoveryPolicy,
@@ -198,6 +200,7 @@ impl CoordinatorConfig {
     #[must_use]
     pub fn development_defaults(state_dir: PathBuf, payload_dir: PathBuf) -> Self {
         Self {
+            web: None,
             state_dir,
             payload_dir,
             bind_addr: default_bind_addr(),
@@ -383,4 +386,16 @@ impl RecoveryPolicy {
         }
         Ok(())
     }
+}
+
+/// Operator-owned Vite output and canonical browser origin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebConfig {
+    /// Absolute directory containing index.html and assets/.
+    pub root: PathBuf,
+    /// HTTPS origin without a trailing slash.
+    pub origin: String,
+    /// Optional idle timeout. Defaults to 15 minutes.
+    pub idle_seconds: Option<u64>,
 }

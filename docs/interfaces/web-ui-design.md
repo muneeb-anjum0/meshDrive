@@ -1,5 +1,45 @@
 # Web UI Design & Feature Parity
 
+## Phase 9.1 implementation
+
+[ADR 0019](../adr/0019-browser-console.md) defines the trust boundary. The [browser operation matrix and transfer design](../api/browser.md) take precedence over illustrative endpoints in the historical proposal below. See [development and deployment](../development/web.md).
+
+React Router uses the /console base. /login restores or starts a session. / displays the authenticated overview. /files, /nodes, /transfers, /repairs, /activity and /settings identify planned Phase 9.2 work. Unknown paths show a return link. The coordinator has no general events feed or physical collection operation. Do not fabricate either.
+
+```mermaid
+flowchart LR
+  Route[Route] --> Gate[Session query]
+  Gate -->|Anonymous| Login[Login form]
+  Gate -->|Authenticated| Shell[Shell]
+  Shell --> Query[Cluster query]
+  Query --> Client[Typed fetch client]
+  Client -->|Validated response| Cache[Memory cache]
+  Cache --> View[Overview snapshot]
+  Client -->|Expired| Gate
+  Client -->|Failed| Error[Error and manual retry]
+```
+
+The [web package](../../apps/web/src) separates contracts, HTTP handling, authentication, presentation, formatting and entrypoint. Query keys are [session] and [admin, cluster]. Future keys should include resource, identifier and list parameters under admin. No persisted cache. The session query runs on mount, focus and at the reported deadline. It does not renew the lease. Cluster data loads on view entry and explicit refresh. The timestamp is a client observation. No continuous health polling or synthetic charts. Errors replace stale metrics. Sign-out cancels queries and drops administrative data. Expiry removes the shell. Invalidate affected keys on confirmed mutations. Reconcile uncertain results before showing fresh status.
+
+The JSON client uses same-origin fetch, a ten-second deadline, cancellation, runtime checks on used responses and no automatic retries. Manual retry is for reads. Keep long-running transfers separate from that JSON deadline. Contract types are handwritten from the protocol. No machine-readable schema currently owns all the endpoints. Preserve unknown values as unknown, validate safe integers before rendering and extend real fixture tests alongside changes.
+
+Use React text nodes for filenames, identifiers, search results, node names, repair and transfer descriptions. Avoid HTML injection and raw diagnostics. Use binary capacity units, local display dates from original strings, elapsed durations, compact identifiers with full values available in detail views and explicit RF labels. Never change persisted timestamps. Distinguish unavailable, missing, corrupt and retired. Use textual labels, visible focus, labelled controls, status and alert roles, reduced motion and native dialogs with keyboard dismissal and focus return. Target WCAG 2.2 AA. No conformance claim is made.
+
+### Phase 9.2 administrative requirements
+
+| Action | Required presentation |
+| --- | --- |
+| Rename | Show the file ID, old and proposed name and the confirmed returned metadata. |
+| Delete | Confirm logical deletion. Physical generations may remain shared and retained. |
+| Register node | Confirm identity, endpoint and failure domain. Use an operator-provisioned credential reference only. Never collect node secrets. |
+| Drain | Show requested intent, dependencies, outstanding work and blocked counts until refreshed. |
+| Cancel drain | Show the returned intent. Do not promise to undo completed copies. |
+| Retire | Require confirmation and coordinator approval. A pending request is not retirement. |
+| Evaluate repair | Explain that evaluation may enqueue work. Refresh job and protection state before claiming recovery. |
+| Verify file | Show the returned integrity status and replica observations separately from availability. |
+
+## Historical proposal
+
 > **Status:** Phase 0 Architecture Specification (Pre-Implementation).
 
 ## 1. Information Architecture & Pages

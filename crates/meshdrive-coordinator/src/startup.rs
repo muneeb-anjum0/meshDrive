@@ -62,6 +62,9 @@ impl CoordinatorRuntime {
         allow_small_test_chunks: bool,
     ) -> Result<Self, CoordinatorError> {
         let chunk_size = config.validate(allow_small_test_chunks)?;
+        if let Some(web) = &config.web {
+            web.validate(config.tls.is_some() && !config.development_mode)?;
+        }
         let tls = meshdrive_protocol::tls::Server::load(config.tls.as_ref())
             .map_err(|_| CoordinatorError::InvalidInput("invalid TLS identity".into()))?;
         fs::create_dir_all(&config.state_dir).map_err(|e| {
@@ -161,7 +164,10 @@ impl CoordinatorRuntime {
             auth,
             ready: Arc::clone(&ready),
         };
-        let router = build_router(state);
+        let mut router = build_router(state.clone());
+        if let Some(web) = config.web {
+            router = router.merge(crate::api::web::routes(state, web));
+        }
 
         Ok(Self {
             recovery,

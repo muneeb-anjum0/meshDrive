@@ -12,7 +12,10 @@ parser.add_argument("--rf1", action="store_true", help="exercise historical sing
 parser.add_argument("--legacy", action="store_true", help="INSECURE plaintext compatibility test")
 parser.add_argument("--recovery",action="store_true",help="exercise secure recovery policy")
 parser.add_argument("--cli", action="store_true", help="exercise the secure CLI and recovery")
+parser.add_argument("--web", type=Path, help="copy a trusted Vite build into a secure --cluster lab")
 args = parser.parse_args()
+if args.web and (not args.cluster or args.legacy or args.rf1):
+    parser.error("--web requires a secure --cluster")
 if args.cli:
     args.recovery = True
 if args.recovery and (args.legacy or args.rf1 or args.cluster):
@@ -107,6 +110,9 @@ credential_verifier_file="{base}/verifier"
         if secure:
             issue(n, "DNS:"+n if docker and n!="c" else "IP:"+host(n))
             config += f'[tls]\ncertificate="{base}/server.pem"\nprivate_key="{base}/server.key"\n'
+        if n == "c" and args.web:
+            shutil.copytree(args.web, folder / "web")
+            config += f'[web]\nroot="/data/web"\norigin="https://127.0.0.1:{ports["c"]}"\n'
         (folder / "config.toml").write_text(config)
     if docker:
         shutil.copy("deploy/compose.yaml", root)

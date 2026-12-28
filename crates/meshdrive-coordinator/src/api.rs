@@ -499,3 +499,4 @@ fn utf8_name_has_exactly_one_encoding() {
     headers.append("x-file-name", HeaderValue::from_static("other"));
     assert!(upload_name(&headers).is_none());
 }
+pub(crate) mod web;
