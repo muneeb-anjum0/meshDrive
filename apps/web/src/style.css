@@ -1027,3 +1027,65 @@ dialog .code {
     max-width: 60vw;
   }
 }
+.poolGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  align-items: center;
+  margin: 16px 0 8px;
+}
+.poolGrid strong {
+  display: block;
+  font-size: 26px;
+  margin: 5px 0;
+}
+.pool progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--blue);
+}
+.pool details {
+  padding: 12px 0 0;
+  border: none;
+  background: none;
+}
+.pool .notice {
+  font-size: 13px;
+}
+.branches small {
+  display: block;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 1050px) {
+  .poolGrid {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+@media (max-width: 650px) {
+  .branches {
+    flex-wrap: wrap;
+  }
+  .branches a {
+    max-width: 100%;
+    flex: auto;
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    & small {
+      grid-column: 2 / -1;
+    }
+  }
+  .branches a:before,
+  .branches a:after,
+  .hub:after {
+    display: none;
+  }
+  .branches a {
+    padding-top: 12px;
+  }
+}
+.card .code {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}

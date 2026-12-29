@@ -27,6 +27,7 @@ pub struct NodeRuntime {
     ready: Arc<AtomicBool>,
     tls: meshdrive_protocol::tls::Server,
     allow_docker_network_bind: bool,
+    lan_addr: Option<SocketAddr>,
     shutdown_grace_secs: u64,
 }
 
@@ -136,6 +137,7 @@ impl NodeRuntime {
             ready,
             tls,
             allow_docker_network_bind: config.allow_docker_network_bind,
+            lan_addr: config.private_lan.then_some(config.bind_addr),
             shutdown_grace_secs: config.shutdown_grace_secs,
         })
     }
@@ -158,7 +160,10 @@ impl NodeRuntime {
         addr: SocketAddr,
         shutdown_rx: oneshot::Receiver<()>,
     ) -> Result<(SocketAddr, tokio::task::JoinHandle<Result<(), NodeError>>), NodeError> {
-        if !self.allow_docker_network_bind && !addr.ip().is_loopback() {
+        if !self.allow_docker_network_bind
+            && !addr.ip().is_loopback()
+            && self.lan_addr != Some(addr)
+        {
             return Err(NodeError::InvalidInput(
                 "node bind_addr must be loopback unless allow_docker_network_bind = true"
                     .to_owned(),

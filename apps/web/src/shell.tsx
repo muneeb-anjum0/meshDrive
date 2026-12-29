@@ -1,3 +1,4 @@
+import { Pool } from "./pool";
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes, Link, useLocation } from "react-router";
 import {
@@ -72,6 +73,15 @@ function Topology() {
                   <Disk mini />
                   <b>{n.display_name}</b>
                   <Status value={n.observed_health} />
+                  <small>
+                    {n.failure_domain ?? "Domain unknown"} ·{" "}
+                    {n.operational_intent.toLowerCase()}
+                    {n.observed_health === "HEALTHY" &&
+                    n.operational_intent !== "RETIRED" &&
+                    n.capacity_fresh === false
+                      ? " · stale"
+                      : ""}
+                  </small>
                 </Link>
               ))}
             </div>
@@ -165,6 +175,7 @@ function Overview() {
                 </article>
               ))}
             </div>
+            <Pool data={data} />
             {data.total_nodes ? (
               <Topology />
             ) : (

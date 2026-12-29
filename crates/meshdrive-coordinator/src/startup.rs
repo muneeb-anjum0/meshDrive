@@ -110,6 +110,7 @@ impl CoordinatorRuntime {
                     repo: repo.clone(),
                     client: crate::cluster::RemoteNodeClient::configured(
                         config.node_ca_file.as_deref(),
+                        &config.lan_node_endpoints,
                         Duration::from_secs(config.remote_request_timeout_secs),
                         max_payload_bytes.as_u64(),
                     )?,

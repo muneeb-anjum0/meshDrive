@@ -157,6 +157,7 @@ impl CoordinatorServices {
         let max_payload_bytes = chunk_size.as_byte_count().as_u64().saturating_add(4096);
         let remote_client = RemoteNodeClient::configured(
             config.node_ca_file.as_deref(),
+            &config.lan_node_endpoints,
             Duration::from_secs(config.remote_request_timeout_secs),
             max_payload_bytes,
         )?;
@@ -1106,7 +1107,9 @@ impl CoordinatorServices {
         let _op_guard = self.tracker.try_enter()?;
         let limit = validate_page_limit(limit)?;
         let offset = offset.unwrap_or(0);
-        self.repo.list_nodes(limit, offset).await
+        self.repo
+            .list_nodes(self.health_stale_after_secs, limit, offset)
+            .await
     }
 
     /// Inspects one registered storage node.
@@ -1115,7 +1118,9 @@ impl CoordinatorServices {
         node_id: meshdrive_core::NodeId,
     ) -> Result<meshdrive_protocol::NodeSummary, CoordinatorError> {
         let _op_guard = self.tracker.try_enter()?;
-        self.repo.get_node(node_id).await
+        self.repo
+            .get_node(self.health_stale_after_secs, node_id)
+            .await
     }
 
     /// Returns a cluster-wide summary.

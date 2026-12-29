@@ -90,3 +90,62 @@ it("unlocks login when the browser fails to restore a newly created session", as
     false,
   );
 });
+
+import { Pool, placement } from "./pool";
+import { Setup } from "./nodes";
+import { isCluster, node } from "./contracts";
+it("shows RF2 as a theoretical estimate and warns about a shared domain", () => {
+  const data = {
+    ...empty,
+    eligible_nodes: 2,
+    pool: {
+      configured_bytes: 2100000000000,
+      reachable_bytes: 2100000000000,
+      eligible_bytes: 2100000000000,
+      allocatable_bytes: 2100000000000,
+      logical_bytes: 0,
+      observed_payload_bytes: 0,
+      eligible_domains: 1,
+      stale_nodes: 1,
+    },
+  };
+  if (!isCluster(data)) throw Error("unexpected pool contract");
+  render(<Pool data={data} />);
+  expect(screen.getByText(/977.9 GiB theoretical/)).toBeTruthy();
+  expect(screen.getByText(/fail together/)).toBeTruthy();
+  expect(screen.getByText(/stale capacity/)).toBeTruthy();
+  expect(
+    isCluster({ ...data, pool: { ...data.pool, eligible_bytes: 0 } }),
+  ).toBe(false);
+});
+it("does not present cached free bytes as live after a failed or stale observation", () => {
+  const n = node.parse({
+    node_id: "5fd4dbb3-4773-4312-b138-e3002cdb6b40",
+    display_name: "desk",
+    endpoint_url: "https://10.1.1.2:9000",
+    failure_domain: null,
+    operational_intent: "ACTIVE",
+    observed_health: "HEALTHY",
+    capacity_fresh: true,
+    protocol_version: 1,
+    configured_quota_bytes: 100,
+    managed_payload_bytes: null,
+    allocatable_bytes: 50,
+    last_seen_at: null,
+    consecutive_failures: 0,
+    last_error: null,
+  });
+  expect(placement(n)).toBe("50 B");
+  expect(placement({ ...n, allocatable_bytes: null })).toBe("Unknown");
+  expect(placement({ ...n, capacity_fresh: false })).toBe("Stale observation");
+  expect(placement({ ...n, observed_health: "OFFLINE" })).toBe("Unavailable");
+  expect(placement({ ...n, operational_intent: "RETIRED" })).toBe("Retired");
+});
+it("explains provisioning before registration without collecting credentials", () => {
+  render(<Setup />);
+  expect(screen.getByText(/persistent folder/)).toBeTruthy();
+  expect(screen.getByRole("link").getAttribute("href")).toContain(
+    "private-lan.md",
+  );
+  expect(screen.queryByRole("textbox")).toBeNull();
+});

@@ -25,7 +25,10 @@
 | **9** | Implemented locally | Complete web interface | Phase 8, Node | React, TypeScript, Vitest and Playwright | Real data and verified workflow parity |
 | **9.1** | Implemented locally | [Browser foundation](phases/phase-09.1-report.md) | Phase 8.3 | Same-origin sessions, shell and real overview | Secure cluster browser tests |
 | **9.2** | Implemented locally | [Web management console](phases/phase-09.2-report.md) | Phase 9.1 | Files, transfers, nodes, recovery and supported settings | Verify outcomes, confirmations and accessibility |
-| **10** | Planned | Hardening & observability | Phase 8, 9 | Metrics, backup/restore (`sqlite3 .backup` + key), graceful shutdown | Backup/restore tested; accurate accounting |
+| **9.3** | Physical acceptance pending | [Private LAN and pooling](phases/phase-09.3-report.md) | Phase 9.2 | Native Fedora nodes, explicit addresses and capacity reporting | [Two independent machines](deployment/private-lan.md#physical-acceptance) |
+| **9.4** | Planned | Simplified installation and device pairing | Phase 9.3 | Guided installation, operator approval and identity binding | Verify enrollment, expiry and error recovery |
+| **10** | Planned | Operational hardening | Phase 9 | Backup and restoration, credentials, certificate lifecycle, maintenance and observability | Verify restoration, rotation and shutdown |
+| **Future** | Unscheduled | Multi-user access | Separate design | Accounts, shared storage permissions and administration | Verify isolation and authority |
 | **11** | Planned | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
 | **12** | Planned | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |
 | **13** | Planned | Packaging & MVP release | Phase 12 | Release binaries, Docker images, user/ops/security guides, demo script | Clean-clone reproducible 3-node MVP |

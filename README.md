@@ -1,5 +1,13 @@
 # MeshDrive
 
+## Private storage pool
+
+Start with the [two-laptop quick start](docs/deployment/two-laptops.md) and [LAN operator guide](docs/deployment/private-lan.md). Build the release binaries on Fedora, provision each identity, choose a private storage directory and byte quota, then register the running services through Storage nodes. The reference keeps the coordinator and its web console on computer A. A local node and a second node on computer B hold encrypted copies. Only explicitly configured private IPv4 endpoints are added to the existing loopback policy. TLS remains mandatory for LAN storage.
+
+Seven laptops at 300 GB each contribute 2.1 TB of raw quota. Two copies per chunk give a theoretical 1.05 TB before overhead. The dashboard separates quota, eligible space, observed payloads and logical file size. Distinct node IDs can share hardware. Assign honest failure-domain labels and verify placement. Sleep, insufficient free space and an unavailable coordinator can prevent access or writes.
+
+The native LAN path is implemented. Two-computer acceptance is pending. After a locked debug build, `python3 deploy/demo.py --lan` tests seven private endpoints in containers on one host. Existing loopback, local development and Compose demonstrations remain available. Windows native deployment, automatic pairing and public access are outside the supported setup. See the [Phase 9.3 report](docs/phases/phase-09.3-report.md).
+
 MeshDrive pools storage from independent Rust daemons behind a single coordinator API. The coordinator remembers which nodes hold each immutable chunk, so clients need only a filename and a file ID. The coordinator encrypts each new chunk generation once and places identical ciphertext on distinct storage nodes. Clients and nodes use TLS 1.3 with separate bearer credentials. The coordinator sees plaintext and keeps filenames, lengths and BLAKE3 digests in SQLite.
 
 ## Web console

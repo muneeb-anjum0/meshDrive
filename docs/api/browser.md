@@ -1,5 +1,9 @@
 # Browser integration matrix
 
+## Pool observations
+
+Phase 9.3 adds an optional `pool` to the existing cluster summary on both authenticated surfaces. Byte counters are `configured_bytes`, `reachable_bytes`, `eligible_bytes`, `observed_payload_bytes`, `allocatable_bytes` and `logical_bytes`. Counts include `eligible_domains` and `stale_nodes`. The [operator guide](../deployment/private-lan.md#capacity-and-placement) explains the population of each counter. Node summaries add `capacity_fresh` and nullable `reserved_bytes`. Per-node RESERVED charges are coordinator observations. Missing or stale observations cannot support an available-space claim. Cluster replication counters still distinguish reserved, writing, unsettled and uncertain charges. Reads across endpoints can observe different instants.
+
 The [coordinator router](../../crates/meshdrive-coordinator/src/api.rs), [recovery routes](../../crates/meshdrive-coordinator/src/recovery_api.rs) and [protocol](../../crates/meshdrive-protocol/src) define the wire contract. This inventory supersedes illustrative Phase 0 URLs. Methods are explicit. Responses are JSON unless marked binary. See [wire details](client-api.md).
 
 ## Session surface

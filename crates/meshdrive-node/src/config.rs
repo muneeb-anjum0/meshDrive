@@ -47,6 +47,9 @@ pub struct NodeConfig {
     /// Allows binding to non-loopback container interfaces inside isolated Docker networks.
     #[serde(default)]
     pub allow_docker_network_bind: bool,
+    /// Permit the configured private IPv4 listener in authenticated mode.
+    #[serde(default)]
+    pub private_lan: bool,
     /// Human-readable node name.
     #[serde(default = "default_node_name")]
     pub node_name: String,
@@ -130,6 +133,7 @@ impl NodeConfig {
             development_mode: true,
             tls: None,
             allow_docker_network_bind: false,
+            private_lan: false,
             node_name: default_node_name(),
             expected_node_id: None,
             quota_bytes: DEFAULT_NODE_QUOTA_BYTES,
@@ -164,9 +168,19 @@ impl NodeConfig {
                 "inconsistent security mode, key or TLS configuration".into(),
             ));
         }
-        if !self.allow_docker_network_bind && !self.bind_addr.ip().is_loopback() {
+        if self.private_lan
+            && (self.development_mode
+                || self.allow_docker_network_bind
+                || !matches!(self.bind_addr, std::net::SocketAddr::V4(a) if a.ip().is_private() && !matches!(a.port(),0|443)))
+        {
+            return Err(NodeError::InvalidInput("private_lan requires TLS, Docker binding off and a private IPv4 address with a non-default port".into()));
+        }
+        if !self.private_lan
+            && !self.allow_docker_network_bind
+            && !self.bind_addr.ip().is_loopback()
+        {
             return Err(NodeError::InvalidInput(
-                "bind_addr must be loopback unless allow_docker_network_bind = true".to_owned(),
+                "non-loopback listener requires explicit private_lan or Docker mode".to_owned(),
             ));
         }
         if self.state_dir.as_os_str().is_empty() || self.storage_root.as_os_str().is_empty() {
@@ -221,4 +235,25 @@ impl NodeConfig {
         }
         Ok(())
     }
+}
+
+#[test]
+fn private_bind_is_explicit_and_secure() -> Result<(), Box<dyn std::error::Error>> {
+    let mut cfg = NodeConfig::development_defaults("state".into(), "store".into());
+    cfg.bind_addr = "10.1.2.3:9000".parse()?;
+    assert!(cfg.validate().is_err());
+    cfg.private_lan = true;
+    assert!(cfg.validate().is_err());
+    cfg.development_mode = false;
+    cfg.credential_verifier_file = Some("verifier".into());
+    cfg.tls = Some(meshdrive_protocol::tls::Identity {
+        certificate: "cert".into(),
+        private_key: "key".into(),
+    });
+    cfg.validate()?;
+    for address in ["0.0.0.0:9000", "192.0.2.1:9000", "10.1.2.3:0", "[::]:9000"] {
+        cfg.bind_addr = address.parse()?;
+        assert!(cfg.validate().is_err());
+    }
+    Ok(())
 }

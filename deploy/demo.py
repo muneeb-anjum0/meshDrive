@@ -14,7 +14,14 @@ parser.add_argument("--recovery",action="store_true",help="exercise secure recov
 parser.add_argument("--cli", action="store_true", help="exercise the secure CLI and recovery")
 parser.add_argument("--web", type=Path, help="copy a trusted Vite build into a secure --cluster lab")
 parser.add_argument("--defer-node3", action="store_true", help="leave the last secure web lab node provisioned for browser enrollment")
+parser.add_argument("--lan", action="store_true", help="exercise seven private IP endpoints on an isolated Compose bridge")
 args = parser.parse_args()
+if args.lan:
+    if any((args.cluster, args.legacy, args.cli, args.rf1, args.recovery)):
+        parser.error("--lan requires a standalone secure demonstration")
+    args.docker = True
+    subnet = f"10.{secrets.randbelow(254)+1}.{secrets.randbelow(254)}"
+
 if args.defer_node3 and not args.web:
     parser.error("--defer-node3 requires --web")
 if args.web and (not args.cluster or args.legacy or args.rf1):
@@ -30,7 +37,9 @@ docker = args.docker or bool(args.cluster)
 if not __debug__:
     parser.error("smoke checks require assertions")
 os.umask(0o077)
-services = ["c", "node1", "node2", "node3"]
+services = ["c"] + [f"node{i}" for i in range(1, 8 if args.lan else 4)]
+def lan_ip(name):
+    return f"{subnet}.{10 + services.index(name)}"
 processes = {}
 ids = {n: str(uuid.uuid4()) for n in services[1:]}
 admin = secrets.token_hex(32)
@@ -86,6 +95,8 @@ bind_addr="{bind}"
 development_mode={str(not secure).lower()}
 allow_docker_network_bind={str(docker).lower()}
 '''
+        if args.lan and n != "c":
+            config = f'state_dir="/data/state"\nbind_addr="{lan_ip(n)}:9000"\nprivate_lan=true\nquota_bytes=314572800\n'
         if n == "c":
             config += f'''payload_dir="{base}/unused"
 storage_mode="remote_cluster"
@@ -93,6 +104,9 @@ default_replication_factor={rf}
 allow_docker_node_endpoints={str(docker).lower()}
 health_poll_interval_secs=1
 '''
+            if args.lan:
+                config = config.replace("allow_docker_node_endpoints=true","allow_docker_node_endpoints=false")
+                config += "lan_node_endpoints=" + json.dumps([lan_ip(node)+":9000" for node in ids]) + "\n"
             if args.recovery:
                 config+="chunk_size_bytes=131072\nrecovery={interval=1,scrub_interval=2,outage_grace=3,retry=1,retry_max=4,workers=2}\n"
             (folder / "state/credentials").mkdir(parents=True)
@@ -111,14 +125,24 @@ node_name="{n}"
 credential_verifier_file="{base}/verifier"
 '''
         if secure:
-            issue(n, "DNS:"+n if docker and n!="c" else "IP:"+host(n))
+            issue(n, "IP:"+lan_ip(n) if args.lan and n!="c" else "DNS:"+n if docker and n!="c" else "IP:"+host(n))
             config += f'[tls]\ncertificate="{base}/server.pem"\nprivate_key="{base}/server.key"\n'
         if n == "c" and args.web:
             shutil.copytree(args.web, folder / "web")
             config += f'[web]\nroot="/data/web"\norigin="https://127.0.0.1:{ports["c"]}"\n'
         (folder / "config.toml").write_text(config)
     if docker:
-        shutil.copy("deploy/compose.yaml", root)
+        if args.lan:
+            # Keep the standard container hardening and ingress, but assign
+            # stable IPs to each private storage interface for IP SAN checks.
+            template = Path("deploy/compose.yaml").read_text()
+            header, tail = template.split("  node1:", 1)
+            networks = tail[tail.index("\nnetworks:"):]
+            nodes = "".join(f'  {n}:\n    <<: *service\n    networks:\n      default:\n        ipv4_address: {lan_ip(n)}\n    volumes: ["./{n}:/data:Z"]\n' for n in ids)
+            networks = networks.replace("internal: true", f"internal: true\n    ipam:\n      config:\n        - subnet: {subnet}.0/24")
+            (root/"compose.yaml").write_text(header+nodes+networks)
+        else:
+            shutil.copy("deploy/compose.yaml", root)
         (root / ".env").write_text(f"COMPOSE_PROJECT_NAME={project}\nOWNER={os.getuid()}:{os.getgid()}\nPORT={ports['c']}\n")
         for role in ("node", "coordinator"):
             context = root / role
@@ -413,6 +437,75 @@ def exercise_cli():
     print("CLI verified restart, capacity blocking, safe retirement, shared bytes, empty and large transfers", flush=True)
 
 
+def exercise_lan():
+    mib = 1024**2
+    def pool():
+        return call("cluster")["pool"]
+
+    snapshot = pool()
+    assert call("cluster")["total_nodes"] == 7
+    assert snapshot["configured_bytes"] == snapshot["eligible_bytes"] == 2100*mib
+    assert snapshot["allocatable_bytes"] == 2100*mib and snapshot["eligible_domains"] == 2
+    print("7 logical nodes, 2100 MiB raw, RF2 upper bound 1050 MiB", flush=True)
+    data = os.urandom(256*1024)
+    fid = call("files", data)["file_id"]
+    path = f"files/{fid}/download"
+    assert call(path) == data
+    with sqlite3.connect(f"file:{root}/c/state/metadata.db?mode=ro", uri=True) as db:
+        rows = db.execute("SELECT node_id,generation_id,failure_domain FROM durable_replicas JOIN storage_nodes USING(node_id)").fetchall()
+    db.close()
+    assert len(rows) == 2 and len({r[2] for r in rows}) == 2
+    owners = []
+    for identity, generation, domain in rows:
+        name = next(n for n in ids if ids[n] == identity)
+        owners.append(name)
+        payload, = (root/name/"store").rglob(generation+".mchk")
+        assert payload.stat().st_size > len(data) and data not in payload.read_bytes()
+        print("Confirmed encrypted owner", name, domain)
+    wait(lambda: pool()["observed_payload_bytes"] > len(data)*2)
+    assert pool()["logical_bytes"] == len(data) and pool()["allocatable_bytes"] < 2100*mib
+    stop(owners[:1])
+    wait(lambda: call("cluster")["eligible_nodes"] == 6)
+    assert pool()["reachable_bytes"] == pool()["eligible_bytes"] == 1800*mib
+    assert call(path) == data
+    print("During outage", call("generations/"+rows[0][1]+"/protection")["health"])
+    start(owners[:1])
+    wait(lambda: call("cluster")["eligible_nodes"] == 7)
+    assert call("nodes/"+ids[owners[0]])["capacity_fresh"] and call(path) == data
+    # Change quotas on restart, including a reduction below existing usage.
+    stop(list(ids))
+    quotas = dict(zip(ids, (100,200,300,500,300,300,300)))
+    quotas[owners[0]] = 0
+    for name, amount in quotas.items():
+        config = root/name/"config.toml"
+        config.write_text(config.read_text().replace("quota_bytes=314572800",f"quota_bytes={max(1,amount*mib)}"))
+    start(list(ids))
+    total = sum(quotas.values())*mib + 1
+    wait(lambda: pool()["reachable_bytes"] == total and call("cluster")["eligible_nodes"] == 6)
+    assert pool()["eligible_bytes"] == total-1
+    assert call("nodes/"+ids[owners[0]])["allocatable_bytes"] == 0 and call(path) == data
+    print("Heterogeneous quotas, restart, identity, exhausted node and retained reads verified", flush=True)
+    # Exercise the free-space floor without filling the host filesystem.
+    spare = next(name for name in ids if name not in owners)
+    stop([spare])
+    config = root/spare/"config.toml"
+    config.write_text("filesystem_safety_reserve_bytes=9223372036854775807\n" + config.read_text())
+    start([spare])
+    wait(lambda: pool()["reachable_bytes"] == total and call("nodes/"+ids[spare])["allocatable_bytes"] == 0)
+    assert pool()["eligible_bytes"] == total - 1 - quotas[spare]*mib
+    # Require evidence of a replacement, not just acceptance of the drain request.
+    call("nodes/"+ids[owners[0]]+"/drain", {})
+    wait(lambda: any(j["state"] == "COMPLETED" and j["generation_id"] == generation for j in call("repairs")))
+    wait(lambda: call(f"generations/{generation}/protection")["verified"] >= 2)
+    with sqlite3.connect(f"file:{root}/c/state/metadata.db?mode=ro", uri=True) as db:
+        valid = {row[0] for row in db.execute(
+            "SELECT node_id FROM durable_replicas WHERE generation_id=? AND observation='VALID'", (generation,))}
+    db.close()
+    assert valid - {ids[name] for name in owners} and ids[spare] not in valid
+    assert call(path) == data
+    print("Filesystem floor and completed repair to another private endpoint verified", flush=True)
+
+
 def run():
     global command
     if args.cli:
@@ -427,6 +520,8 @@ def run():
         if args.defer_node3 and n == "node3":
             continue
         endpoint = f"{scheme}://{n}:9000" if docker else f"{scheme}://{host(n)}:{ports[n]}"
+        if args.lan:
+            endpoint = f"https://{lan_ip(n)}:9000"
         state = Path("/data") if docker else root/"c"
         if args.cli:
             register = ["nodes", "register", identity, "--name", n, "--url", endpoint,
@@ -434,16 +529,16 @@ def run():
             assert cli(*register)["node_id"] == identity
             cli(*register, code=1)
             continue
-        wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain="same-host",
+        wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain=("group-a" if n in ("node1","node2") else "group-b") if args.lan else "same-host",
              endpoint_url=endpoint, outbound_credential_ref=str(state/"state/credentials"/identity))))
-    healthy = lambda: call("cluster")["eligible_nodes"] == (2 if args.defer_node3 else 3)
+    healthy = lambda: call("cluster")["eligible_nodes"] == (2 if args.defer_node3 else len(ids))
     wait(healthy)
     if secure:
         assert all((root/n/"server.key").stat().st_mode & 0o077 == 0 for n in services)
         assert not any((root/n/"master.key").exists() for n in ids)
         if docker:
             containers = sp.check_output([*compose_cmd,"ps","-q"],cwd=root,text=True).split()
-            assert len(containers) == 4
+            assert len(containers) == len(services)
             for item in json.loads(sp.check_output(["docker","inspect",*containers])):
                 name = item["Config"]["Labels"]["com.docker.compose.service"]
                 folder = "c" if name=="coordinator" else name
@@ -454,7 +549,7 @@ def run():
                 if name!="coordinator":
                     assert not item["HostConfig"]["PortBindings"]
                     assert len(item["NetworkSettings"]["Networks"])==1
-            print("checked four service mounts, users, environment and port bindings")
+            print("checked service mounts, users, environment and port bindings")
         # Send no credentials over the deliberately incorrect connection.
         try:
             h = http.client.HTTPConnection("127.0.0.1", ports["c"], timeout=5)
@@ -466,6 +561,8 @@ def run():
             raise AssertionError("TLS endpoint accepted HTTP")
         finally:
             h.close()
+    if args.lan:
+        return exercise_lan()
     if args.cli:
         return exercise_cli()
     if args.cluster:

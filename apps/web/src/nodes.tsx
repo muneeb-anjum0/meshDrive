@@ -1,3 +1,4 @@
+import { placement } from "./pool";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { Plus } from "lucide-react";
@@ -69,12 +70,20 @@ function NodeDetails({ id, close }: { id: string; close: () => void }) {
                 "Failure domain": n.failure_domain,
                 "Last seen": n.last_seen_at ? date(n.last_seen_at) : null,
                 Quota: bytes(n.configured_quota_bytes),
-                "Managed payloads": capacity(n.managed_payload_bytes),
-                Allocatable: capacity(n.allocatable_bytes),
+                "Last managed payloads": capacity(n.managed_payload_bytes),
+                "Placement space": placement(n),
+                Reserved: capacity(n.reserved_bytes ?? null),
                 "Consecutive failures": n.consecutive_failures,
                 "Last error": n.last_error,
               }}
             />
+            {n.observed_health !== "HEALTHY" && (
+              <p className="notice warn">
+                Check service readiness, address, firewall and certificate
+                trust. The last observed bytes are excluded until the node
+                reconnects.
+              </p>
+            )}
             <Result q={status}>
               {(d) => {
                 const work = {
@@ -179,6 +188,10 @@ export function Nodes() {
           Register node
         </button>
       </Title>
+      <details>
+        <summary>Connect another computer</summary>
+        <Setup />
+      </details>
       {message && (
         <div className="notice good" role="status">
           {message}
@@ -206,9 +219,14 @@ export function Nodes() {
                     <small>{n.endpoint_url}</small>
                     <Facts
                       rows={{
+                        "Node ID": <Code value={n.node_id} />,
                         Intent: <Status value={n.operational_intent} />,
+                        "Last managed payloads": capacity(
+                          n.managed_payload_bytes,
+                        ),
                         Quota: bytes(n.configured_quota_bytes),
-                        Allocatable: capacity(n.allocatable_bytes),
+                        "Placement space": placement(n),
+                        Reserved: capacity(n.reserved_bytes ?? null),
                         "Failure domain": n.failure_domain,
                         "Last seen": n.last_seen_at
                           ? date(n.last_seen_at)
@@ -254,10 +272,12 @@ export function Nodes() {
                 " · " +
                 result.operational_intent +
                 " · " +
-                result.observed_health,
+                result.observed_health +
+                ". Check placement space after the next poll.",
             );
           }}
         >
+          <Setup />
           <label>
             Node ID
             <input
@@ -300,5 +320,34 @@ export function Nodes() {
         </Action>
       )}
     </>
+  );
+}
+
+export function Setup() {
+  return (
+    <div>
+      <p>
+        Install MeshDrive Node on the computer that will store encrypted chunks.
+        Choose a persistent folder and quota. Provision its UUID, certificate
+        and credential verifier, then start the service.
+      </p>
+      <p>
+        Allow its HTTPS address on the coordinator. Use one failure-domain label
+        per physical computer. Register the node, refresh and check for Healthy,
+        Active and positive placement space.
+      </p>
+      <p>
+        Registration conflicts can mean a duplicate endpoint or identity
+        mismatch. Check protocol version, TLS trust and the coordinator
+        credential reference before retrying.
+      </p>
+      <a
+        href="https://github.com/muneeb-anjum0/meshDrive/blob/main/docs/deployment/private-lan.md"
+        target="_blank"
+        rel="noreferrer"
+      >
+        Private LAN setup guide
+      </a>
+    </div>
   );
 }

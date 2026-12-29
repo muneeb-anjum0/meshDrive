@@ -751,6 +751,34 @@ mod tests {
         assert!(r.transition(&a, "WRITING").await.is_err());
     }
     #[tokio::test]
+    async fn pool_separates_quota_from_placement_and_stale_samples() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, id) = fixture(&dir).await;
+        let summary = || repo.cluster_summary(crate::config::StorageMode::RemoteCluster, 60, 2);
+        let snapshot = summary().await.unwrap().pool.unwrap();
+        assert_eq!(snapshot.allocatable_bytes, 100);
+        let (u, p) = claim(&repo).await;
+        repo.reserve(u, p, 1, 60).await.unwrap();
+        let charged = summary().await.unwrap().pool.unwrap();
+        assert_eq!(charged.allocatable_bytes, 0);
+        assert_eq!(charged.reachable_bytes, snapshot.configured_bytes);
+        sqlx::query("UPDATE node_health SET observed_at='2001-01-01'")
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        let old = summary().await.unwrap().pool.unwrap();
+        assert_eq!(
+            (old.stale_nodes, old.reachable_bytes, old.eligible_bytes),
+            (1, 0, 0)
+        );
+        assert!(!repo.get_node(60, id).await.unwrap().capacity_fresh);
+        sqlx::query("UPDATE storage_nodes SET operational_intent='RETIRED'")
+            .execute(repo.pool())
+            .await
+            .unwrap();
+        assert_eq!(summary().await.unwrap().pool.unwrap().configured_bytes, 0);
+    }
+    #[tokio::test]
     async fn eligibility_rechecked_before_debit() {
         let dir = tempfile::tempdir().unwrap();
         let (r, n) = fixture(&dir).await;

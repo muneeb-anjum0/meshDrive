@@ -24,12 +24,13 @@ pub fn validate_node_endpoint(
     raw_url: &str,
     allow_docker_hostnames: bool,
 ) -> Result<String, CoordinatorError> {
-    endpoint_for(raw_url, allow_docker_hostnames, false)
+    endpoint_for(raw_url, allow_docker_hostnames, false, &[])
 }
 fn endpoint_for(
     raw_url: &str,
     allow_docker_hostnames: bool,
     secure: bool,
+    lan: &[std::net::SocketAddrV4],
 ) -> Result<String, CoordinatorError> {
     let scheme = if secure { "https" } else { "http" };
     let parsed = reqwest::Url::parse(raw_url.trim())
@@ -64,6 +65,7 @@ fn endpoint_for(
 
     let host_allowed = if let Ok(ip) = host.trim_matches(['[', ']']).parse::<IpAddr>() {
         ip.is_loopback()
+            || matches!(ip,IpAddr::V4(v4) if secure && v4.is_private() && lan.contains(&std::net::SocketAddrV4::new(v4,port)))
     } else if host.eq_ignore_ascii_case("localhost") {
         true
     } else if allow_docker_hostnames {
@@ -80,7 +82,7 @@ fn endpoint_for(
         || raw_url.ends_with("//")
     {
         return Err(CoordinatorError::InvalidInput(
-            "node endpoint host is not permitted by development network policy".to_owned(),
+            "node endpoint is outside the configured network policy".to_owned(),
         ));
     }
 
@@ -104,6 +106,7 @@ pub fn load_outbound_credential(path: &str) -> Result<SecretString, CoordinatorE
 /// Reusable, redirect-disabled HTTP client for `/internal/v1/` storage-node calls.
 #[derive(Clone, Debug)]
 pub struct RemoteNodeClient {
+    lan: std::sync::Arc<[std::net::SocketAddrV4]>,
     secure: bool,
     client: reqwest::Client,
     max_payload_bytes: u64,
@@ -116,13 +119,14 @@ impl RemoteNodeClient {
         request_timeout: Duration,
         max_payload_bytes: u64,
     ) -> Result<Self, CoordinatorError> {
-        Self::configured(None, request_timeout, max_payload_bytes)
+        Self::configured(None, &[], request_timeout, max_payload_bytes)
     }
     pub(crate) fn endpoint(&self, url: &str, docker: bool) -> Result<String, CoordinatorError> {
-        endpoint_for(url, docker, self.secure)
+        endpoint_for(url, docker, self.secure, &self.lan)
     }
     pub(crate) fn configured(
         ca: Option<&std::path::Path>,
+        lan: &[std::net::SocketAddrV4],
         request_timeout: Duration,
         max_payload_bytes: u64,
     ) -> Result<Self, CoordinatorError> {
@@ -151,6 +155,7 @@ impl RemoteNodeClient {
             })?;
         Ok(Self {
             secure: ca.is_some(),
+            lan: lan.into(),
             client,
             max_payload_bytes,
             owner: None,
@@ -640,4 +645,25 @@ pub(crate) async fn read_credential(
     })
     .await
     .map_err(|_| CoordinatorError::Internal("credential worker failed".into()))?
+}
+
+#[test]
+fn private_nodes_require_tls_and_exact_socket() {
+    let lan = [std::net::SocketAddrV4::new(
+        std::net::Ipv4Addr::new(192, 168, 7, 9),
+        9443,
+    )];
+    assert!(endpoint_for("https://192.168.7.9:9443", false, true, &lan).is_ok());
+    for url in [
+        "https://192.168.7.9:9444",
+        "https://192.168.7.8:9443",
+        "https://192.168.7.9:9443/path",
+        "https://example.org:9443",
+        "https://169.254.1.1:9443",
+        "https://[::1]:9443?x",
+    ] {
+        assert!(endpoint_for(url, false, true, &lan).is_err());
+    }
+    assert!(endpoint_for("http://192.168.7.9:9443", false, false, &lan).is_err());
+    assert!(endpoint_for("https://192.168.7.9:9443", false, true, &[]).is_err());
 }

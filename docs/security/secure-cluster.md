@@ -1,5 +1,7 @@
 # Running an encrypted cluster
 
+For the Phase 9.3 private network use the [manual provisioning procedure](../deployment/two-laptops.md). Keep production identities separate from the temporary lab CA. The private IPv4 allowlist requires TLS and excludes Docker names. See [ADR 0020](../adr/0020-private-lan.md).
+
 ## Phase 8 implementation
 
 Keep a separate [private CLI profile](../cli/commands.md) per trust domain. Verify the CA before login. Only the public CA certificate and admin bearer are needed by the client. Protect plaintext downloads. Logout leaves server access valid for any other holder of the bearer.

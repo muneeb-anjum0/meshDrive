@@ -1,5 +1,7 @@
 # MeshDrive Documentation Index
 
+[Two laptops](deployment/two-laptops.md) · [Private LAN operator guide](deployment/private-lan.md) · [ADR 0020](adr/0020-private-lan.md) · [Phase 9.3 report](phases/phase-09.3-report.md)
+
 [Phase 9.2 console report](phases/phase-09.2-report.md) · [Phase 9.1 report](phases/phase-09.1-report.md) · [Browser decision and sessions](adr/0019-browser-console.md) · [Console design](interfaces/web-ui-design.md) · [API and transfers](api/browser.md) · [Run the console](development/web.md)
 
 [Phase 8.3 defensive engineering assessment](phases/phase-08.3-report.md) · [Outstanding recommendations](roadmap.md#3-phase-83-follow-up)

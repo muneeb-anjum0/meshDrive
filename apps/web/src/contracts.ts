@@ -1,5 +1,8 @@
 // Wire shapes follow meshdrive-protocol. Parse before displaying or acknowledging.
 import { z } from "zod";
+
+// Use the interpreter under the console CSP without probing dynamic code.
+z.config({ jitless: true });
 export const uuid = z.uuidv4().lowercase();
 const uint = z.int().nonnegative();
 const small = uint.max(65535);
@@ -58,6 +61,8 @@ export const verification = z.object({
 });
 const intent = z.enum(["ACTIVE", "DRAINING", "RETIRED"]);
 export const node = z.object({
+  capacity_fresh: z.boolean().optional(),
+  reserved_bytes: uint.nullable().optional(),
   node_id: uuid,
   display_name: text,
   endpoint_url: text,
@@ -203,7 +208,25 @@ export const summary = [
   "unavailable_nodes",
   "effective_replication_factor",
 ] as const;
+const pool = z
+  .object({
+    configured_bytes: uint,
+    reachable_bytes: uint,
+    eligible_bytes: uint,
+    observed_payload_bytes: uint,
+    allocatable_bytes: uint,
+    logical_bytes: uint,
+    eligible_domains: uint,
+    stale_nodes: uint,
+  })
+  .refine(
+    (p) =>
+      p.allocatable_bytes <= p.eligible_bytes &&
+      p.eligible_bytes <= p.reachable_bytes &&
+      p.reachable_bytes <= p.configured_bytes,
+  );
 export type Cluster = Record<(typeof summary)[number], number> & {
+  pool?: z.infer<typeof pool> | null;
   storage_mode: string;
   replication: Record<(typeof replication)[number], number>;
   recovery: Record<(typeof recovery)[number], number> & {
@@ -225,6 +248,7 @@ function counts(
 export function isCluster(x: unknown): x is Cluster {
   return (
     counts(x, summary) &&
+    (x.pool == null || pool.safeParse(x.pool).success) &&
     typeof x.storage_mode === "string" &&
     counts(x.replication, replication) &&
     counts(x.recovery, recovery) &&

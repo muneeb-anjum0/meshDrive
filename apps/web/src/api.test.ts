@@ -65,3 +65,41 @@ it("requires acknowledgement and preserves cancellation uncertainty", () => {
   expect(uploadState(true, false, false)).toBe("awaiting acknowledgement");
   expect(uploadState(true, true, false)).toBe("committed");
 });
+it("keeps writes same-origin with an origin-only referrer in Firefox", async () => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ remaining_ms: 0 }));
+  vi.stubGlobal("fetch", fetcher);
+  await api.logout(new AbortController().signal);
+  expect(fetcher).toHaveBeenCalledWith(
+    "/browser/session",
+    expect.objectContaining({
+      method: "DELETE",
+      mode: "same-origin",
+      redirect: "error",
+      referrerPolicy: "strict-origin",
+    }),
+  );
+});
+it("explains duplicate registration and ambiguous connectivity without reflecting diagnostics", async () => {
+  const { request } = await import("./api");
+  for (const [status, kind] of [
+    [400, "registration"],
+    [409, "identity"],
+    [503, "enrollmentUnknown"],
+  ] as const) {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ error: { message: "private" } }, { status }),
+      );
+    vi.stubGlobal("fetch", fetcher);
+    await expect(
+      request(
+        "nodes",
+        (data): data is string => typeof data === "string",
+        new AbortController().signal,
+        "POST",
+      ),
+    ).rejects.toMatchObject({ kind });
+    expect(fetcher).toHaveBeenCalledOnce();
+  }
+});

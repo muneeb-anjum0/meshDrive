@@ -129,6 +129,9 @@ pub struct CoordinatorConfig {
     /// Allows binding to non-loopback container interfaces inside isolated Docker networks.
     #[serde(default)]
     pub allow_docker_network_bind: bool,
+    /// Exact RFC 1918 HTTPS destinations. Empty unless explicitly provisioned.
+    #[serde(default)]
+    pub lan_node_endpoints: Vec<std::net::SocketAddrV4>,
     /// Allows enrolling storage-node endpoints using Docker service hostnames.
     #[serde(default)]
     pub allow_docker_node_endpoints: bool,
@@ -223,6 +226,7 @@ impl CoordinatorConfig {
             default_replication_factor: None,
             allow_docker_network_bind: false,
             allow_docker_node_endpoints: false,
+            lan_node_endpoints: Vec::new(),
             health_poll_interval_secs: DEFAULT_HEALTH_POLL_INTERVAL_SECS,
             health_failure_threshold: DEFAULT_HEALTH_FAILURE_THRESHOLD,
             remote_request_timeout_secs: DEFAULT_REMOTE_REQUEST_TIMEOUT_SECS,
@@ -263,6 +267,16 @@ impl CoordinatorConfig {
             return Err(CoordinatorError::InvalidInput(
                 "inconsistent security mode, key or TLS configuration".into(),
             ));
+        }
+        if !self.lan_node_endpoints.is_empty()
+            && (self.development_mode
+                || self.allow_docker_node_endpoints
+                || self
+                    .lan_node_endpoints
+                    .iter()
+                    .any(|a| !a.ip().is_private() || matches!(a.port(), 0 | 443)))
+        {
+            return Err(CoordinatorError::InvalidInput("lan_node_endpoints requires secure mode, Docker names disabled and private IPv4 addresses with explicit non-default ports".into()));
         }
         if !self.allow_docker_network_bind && !self.bind_addr.ip().is_loopback() {
             return Err(CoordinatorError::InvalidInput(

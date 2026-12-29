@@ -1,5 +1,11 @@
 import { isCluster, isSession, object } from "./contracts";
 const messages = {
+  registration:
+    "Check the allowed HTTPS address, port, protocol version and credential path.",
+  identity:
+    "Check for an existing registration or a different node UUID at this address.",
+  enrollmentUnknown:
+    "Outcome uncertain. Check the node list, service readiness, firewall and TLS trust before trying again.",
   input: "Check the supplied values.",
   cookie:
     "Session not restored. Check that cookies are enabled and sign in again.",
@@ -85,6 +91,9 @@ export async function request<T>(
       body: payload === undefined ? undefined : JSON.stringify(payload),
       headers,
       mode: "same-origin",
+      // Firefox can send Origin: null on same-origin writes under no-referrer.
+      // Limit the referrer to the origin, excluding console paths and queries.
+      referrerPolicy: mutation ? "strict-origin" : "no-referrer",
       credentials: "same-origin",
       redirect: "error",
       cache: "no-store",
@@ -96,7 +105,18 @@ export async function request<T>(
     } catch (e) {
       if (!(e instanceof SyntaxError)) throw e;
     }
-    if (!r.ok) throw normalize(r.status, body, mutation, !!token);
+    if (!r.ok) {
+      const problem = normalize(r.status, body, mutation, !!token);
+      if (path === "nodes" && method === "POST") {
+        if (problem.kind === "input")
+          throw new RequestError("registration", r.status, problem.code);
+        if (problem.kind === "conflict")
+          throw new RequestError("identity", r.status, problem.code);
+        if (problem.kind === "uncertain")
+          throw new RequestError("enrollmentUnknown", r.status, problem.code);
+      }
+      throw problem;
+    }
     if (
       r.status !== (path === "nodes" && method === "POST" ? 201 : 200) ||
       !validate(body)

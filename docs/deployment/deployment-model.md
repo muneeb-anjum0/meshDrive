@@ -1,5 +1,9 @@
 # Deployment Architecture
 
+## Private LAN reference
+
+The [two-laptop installation](two-laptops.md) and [operator guide](private-lan.md) describe native Fedora nodes, a loopback coordinator and explicit TLS destinations. See [ADR 0020](../adr/0020-private-lan.md). The original Compose lab is a separate single-host deployment.
+
 ## Phase 8 implementation
 
 Run `python3 deploy/demo.py --cli` or `python3 deploy/demo.py --cli --docker` after the workspace build. The CLI runs on the host in both cases. The Compose coordinator alone publishes its port. For persistent profiles see the [quick start](../../README.md).

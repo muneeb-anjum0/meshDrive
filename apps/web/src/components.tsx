@@ -296,7 +296,9 @@ export function Action({
   const [error, setError] = useState<unknown>();
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
-  const uncertain = error instanceof RequestError && error.kind === "uncertain";
+  const uncertain =
+    error instanceof RequestError &&
+    (error.kind === "uncertain" || error.kind === "enrollmentUnknown");
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (active.current || uncertain) return;

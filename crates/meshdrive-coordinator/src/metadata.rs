@@ -1365,6 +1365,8 @@ impl MetadataRepository {
             allocatable_bytes: Some(allocatable_bytes),
             managed_payload_bytes: Some(managed_payload_bytes),
             last_seen_at: Some(now),
+            capacity_fresh: true,
+            reserved_bytes: None,
             consecutive_failures: 0,
             last_error: None,
         })
@@ -1393,6 +1395,7 @@ impl MetadataRepository {
     /// Lists registered storage nodes with bounded pagination.
     pub async fn list_nodes(
         &self,
+        stale_secs: u64,
         limit: u32,
         offset: u32,
     ) -> Result<meshdrive_protocol::NodeListResponse, CoordinatorError> {
@@ -1402,6 +1405,8 @@ impl MetadataRepository {
         let rows = sqlx::query(
             "SELECT n.node_id, n.display_name, n.endpoint_url, n.operational_intent,
                     n.failure_domain,n.protocol_version, n.configured_quota_bytes,
+                    coalesce(n.operational_intent != 'RETIRED' AND h.observed_health='HEALTHY' AND julianday(h.observed_at) BETWEEN julianday('now')-?/86400.0 AND julianday('now')+1.0/86400,0) AS capacity_fresh,
+                    (SELECT coalesce(sum(bytes),0) FROM capacity_reservations r WHERE r.node_id=n.node_id AND r.state='RESERVED') AS reserved_bytes,
                     h.observed_health, h.last_seen_at, h.consecutive_failures,
                     h.managed_payload_bytes, h.allocatable_bytes, h.last_error
              FROM storage_nodes n
@@ -1409,7 +1414,7 @@ impl MetadataRepository {
              ORDER BY n.created_at ASC, n.node_id ASC
              LIMIT ? OFFSET ?",
         )
-        .bind(i64::from(limit))
+        .bind(i64::try_from(stale_secs).unwrap_or(0)).bind(i64::from(limit))
         .bind(i64::from(offset))
         .fetch_all(&self.pool)
         .await?;
@@ -1429,18 +1434,21 @@ impl MetadataRepository {
     /// Fetches a single registered storage node by [`NodeId`].
     pub async fn get_node(
         &self,
+        stale_secs: u64,
         node_id: meshdrive_core::NodeId,
     ) -> Result<meshdrive_protocol::NodeSummary, CoordinatorError> {
         let row = sqlx::query(
             "SELECT n.node_id, n.display_name, n.endpoint_url, n.operational_intent,
                     n.failure_domain,n.protocol_version, n.configured_quota_bytes,
+                    coalesce(n.operational_intent != 'RETIRED' AND h.observed_health='HEALTHY' AND julianday(h.observed_at) BETWEEN julianday('now')-?/86400.0 AND julianday('now')+1.0/86400,0) AS capacity_fresh,
+                    (SELECT coalesce(sum(bytes),0) FROM capacity_reservations r WHERE r.node_id=n.node_id AND r.state='RESERVED') AS reserved_bytes,
                     h.observed_health, h.last_seen_at, h.consecutive_failures,
                     h.managed_payload_bytes, h.allocatable_bytes, h.last_error
              FROM storage_nodes n
              JOIN node_health h ON h.node_id = n.node_id
              WHERE n.node_id = ?",
         )
-        .bind(node_id.to_string())
+        .bind(i64::try_from(stale_secs).unwrap_or(0)).bind(node_id.to_string())
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(|| CoordinatorError::NotFound(format!("node {node_id} not found")))?;
@@ -1455,31 +1463,48 @@ impl MetadataRepository {
         stale_secs: u64,
         rf: u16,
     ) -> Result<meshdrive_protocol::ClusterSummaryResponse, CoordinatorError> {
-        let total_i64: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM storage_nodes")
-            .fetch_one(&self.pool)
-            .await?;
-        let eligible_i64: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM storage_nodes n
-             JOIN node_health h ON h.node_id = n.node_id
-             WHERE n.operational_intent = 'ACTIVE' AND h.observed_health = 'HEALTHY'
-             AND n.protocol_version=1 AND h.allocatable_bytes>0 AND julianday(h.observed_at) BETWEEN julianday('now')-?/86400.0 AND julianday('now')+1.0/86400",
+        // One SQLite snapshot for counts and bytes. Polling and reservation
+        // transactions already debit allocatable_bytes, so do not subtract twice.
+        let row=sqlx::query("WITH observations AS (
+          SELECT n.*, h.observed_health,h.allocatable_bytes,h.managed_payload_bytes,
+          coalesce(julianday(h.observed_at) BETWEEN julianday('now')-?/86400.0 AND julianday('now')+1.0/86400,0) AS recent
+          FROM storage_nodes n JOIN node_health h USING(node_id)
+        ), pool AS (
+          SELECT *, operational_intent!='RETIRED' AND observed_health='HEALTHY' AND recent AS reachable,
+          operational_intent='ACTIVE' AND observed_health='HEALTHY' AND recent AND protocol_version=1
+          AND allocatable_bytes BETWEEN 1 AND configured_quota_bytes AS eligible FROM observations
         )
-        .bind(i64::try_from(stale_secs).unwrap_or(30))
-        .fetch_one(&self.pool)
-        .await?;
-        let unavailable_i64: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM node_health
-             WHERE observed_health IN ('UNREACHABLE', 'OFFLINE')",
-        )
-        .fetch_one(&self.pool)
-        .await?;
-
+        SELECT count(*) AS total,count(*) FILTER(WHERE eligible) AS eligible_count,
+        count(*) FILTER(WHERE observed_health IN ('UNREACHABLE','OFFLINE')) AS unavailable,
+        coalesce(sum(configured_quota_bytes) FILTER(WHERE operational_intent!='RETIRED'),0) AS configured,
+        coalesce(sum(configured_quota_bytes) FILTER(WHERE reachable),0) AS reachable_quota,
+        coalesce(sum(configured_quota_bytes) FILTER(WHERE eligible),0) AS eligible_quota,
+        coalesce(sum(managed_payload_bytes) FILTER(WHERE reachable),0) AS payload,
+        coalesce(sum(allocatable_bytes) FILTER(WHERE eligible),0) AS budget,
+        count(distinct failure_domain) FILTER(WHERE eligible) AS domains,
+        count(*) FILTER(WHERE operational_intent!='RETIRED' AND observed_health='HEALTHY' AND NOT recent) AS stale,
+        (SELECT coalesce(sum(size_bytes),0) FROM files WHERE state='COMMITTED') AS logical FROM pool")
+        .bind(i64::try_from(stale_secs).unwrap_or(0)).fetch_one(&self.pool).await?;
+        let count = |name: &str| -> Result<u64, CoordinatorError> {
+            u64::try_from(row.try_get::<i64, _>(name)?)
+                .map_err(|_| CoordinatorError::IntegrityFailure("negative pool counter".into()))
+        };
         Ok(meshdrive_protocol::ClusterSummaryResponse {
+            pool: Some(meshdrive_protocol::node::StoragePool {
+                configured_bytes: count("configured")?,
+                reachable_bytes: count("reachable_quota")?,
+                eligible_bytes: count("eligible_quota")?,
+                observed_payload_bytes: count("payload")?,
+                allocatable_bytes: count("budget")?,
+                logical_bytes: count("logical")?,
+                eligible_domains: count("domains")?,
+                stale_nodes: count("stale")?,
+            }),
             recovery: self.recovery_summary().await?,
             storage_mode: mode.as_str().to_owned(),
-            total_nodes: u64::try_from(total_i64).unwrap_or(0),
-            eligible_nodes: u64::try_from(eligible_i64).unwrap_or(0),
-            unavailable_nodes: u64::try_from(unavailable_i64).unwrap_or(0),
+            total_nodes: count("total")?,
+            eligible_nodes: count("eligible_count")?,
+            unavailable_nodes: count("unavailable")?,
             effective_replication_factor: rf,
             replication: self.replication_summary(stale_secs).await?,
         })
@@ -1688,6 +1713,8 @@ fn row_to_node_summary(
         allocatable_bytes: alloc_i64.map(ByteCount::from_sqlite_i64).transpose()?,
         managed_payload_bytes: managed_i64.map(ByteCount::from_sqlite_i64).transpose()?,
         last_seen_at: row.try_get("last_seen_at")?,
+        capacity_fresh: row.try_get("capacity_fresh")?,
+        reserved_bytes: Some(ByteCount::from_sqlite_i64(row.try_get("reserved_bytes")?)?),
         consecutive_failures: u32::try_from(fails_i64).unwrap_or(0),
         last_error: row.try_get("last_error")?,
     })

@@ -38,6 +38,7 @@ async fn main() -> ExitCode {
     init_logging(config.log_level);
 
     let bind_addr = config.bind_addr;
+    tracing::info!(name=?config.node_name,storage=?config.storage_root,quota_bytes=config.quota_bytes,private_lan=config.private_lan,tls=config.tls.is_some(),"node configuration");
     let runtime = match NodeRuntime::start(config).await {
         Ok(rt) => rt,
         Err(e) => {
@@ -46,6 +47,7 @@ async fn main() -> ExitCode {
         }
     };
 
+    let node_id = runtime.node_id();
     let (tx, rx) = oneshot::channel();
     let (bound, mut handle) = match runtime.serve_until(bind_addr, rx).await {
         Ok(res) => res,
@@ -55,7 +57,7 @@ async fn main() -> ExitCode {
         }
     };
 
-    tracing::info!(addr = %bound, "meshdrive-node listening");
+    tracing::info!(addr = %bound, %node_id, "meshdrive-node listening, check /ready for readiness");
 
     let ctrl_c = async {
         let _ = tokio::signal::ctrl_c().await;

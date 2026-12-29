@@ -167,6 +167,12 @@ pub struct EnrollNodeRequest {
 /// Public summary of a registered storage node (never includes credentials).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSummary {
+    /// Healthy, non-retired observation inside the coordinator freshness window.
+    #[serde(default)]
+    pub capacity_fresh: bool,
+    /// Coordinator placement bytes in RESERVED state, excluding in-flight writes.
+    #[serde(default)]
+    pub reserved_bytes: Option<ByteCount>,
     /// Operator-provided common failure boundary, if known.
     pub failure_domain: Option<String>,
     /// Persistent node identity.
@@ -211,6 +217,9 @@ pub struct NodeListResponse {
 /// Response from `GET /api/v1/cluster`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClusterSummaryResponse {
+    /// Absent on older coordinators.
+    #[serde(default)]
+    pub pool: Option<StoragePool>,
     /// Latest maintenance observations, populated for secure clusters.
     #[serde(default)]
     pub recovery: RecoverySummary,
@@ -287,4 +296,25 @@ pub struct RecoverySummary {
     pub last_scrub: Option<i64>,
     /// Number of generation inspections, including repeats.
     pub checked: i64,
+}
+
+/// Snapshot across non-retired nodes, with no speculative reclaim.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoragePool {
+    /// Sum of configured quotas, including disconnected nodes.
+    pub configured_bytes: u64,
+    /// Quota on freshly observed healthy nodes, including draining nodes.
+    pub reachable_bytes: u64,
+    /// Quota on eligible nodes with positive allocatable space.
+    pub eligible_bytes: u64,
+    /// Last managed payload totals on freshly observed healthy nodes only.
+    pub observed_payload_bytes: u64,
+    /// Remaining placement budget after coordinator charges.
+    pub allocatable_bytes: u64,
+    /// Sizes of committed files, counting shared data once per reference.
+    pub logical_bytes: u64,
+    /// Eligible distinct non-null operator labels.
+    pub eligible_domains: u64,
+    /// Healthy nodes whose capacity is outside the observation window.
+    pub stale_nodes: u64,
 }

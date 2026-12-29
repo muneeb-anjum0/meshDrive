@@ -62,6 +62,9 @@ jobs:
       - name: Build and smoke-test Compose cluster
         run: python3 deploy/demo.py --docker
 
+      - name: Exercise seven private TLS endpoints and storage pooling
+        run: python3 deploy/demo.py --lan
+
       - name: Check legacy replicated clusters
         run: |
           python3 deploy/demo.py --legacy

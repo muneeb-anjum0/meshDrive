@@ -108,6 +108,10 @@ test("enroll the provisioned third node using a reference", async () => {
   await login(page);
   await nav(page, "Storage nodes");
   await button(page, "Register node").click();
+  await expect(
+    page.getByRole("dialog").getByText(/Install MeshDrive Node/),
+  ).toBeVisible();
+  await shot(page, "setup");
   const id = readFileSync(join(lab, "node3/config.toml"), "utf8").match(
     /expected_node_id="([a-f0-9-]+)"/,
   )?.[1];
@@ -142,7 +146,36 @@ test("production shell, real summary, navigation, mobile and logout", async () =
   ).toHaveText("3");
   await expect(page.getByText("RF 2")).toBeVisible();
   await expect(page.getByRole("link", { name: /node3/ })).toBeVisible();
+  const pool = page.locator(".pool");
+  await expect(pool).toContainText("3 GiB");
+  await expect(pool).toContainText("1.5 GiB theoretical");
+  await expect(pool).toContainText("Limited domain diversity");
   await shot(page, "overview");
+  await page.setViewportSize({ width: 360, height: 740 });
+  await shot(page, "pool-mobile");
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const quota = pool
+    .locator("dt")
+    .filter({ hasText: "Reachable quota" })
+    .locator("+ dd");
+  async function refreshQuota(expected: string) {
+    await expect(async () => {
+      await button(page, "Refresh").click();
+      await expect(quota).toHaveText(expected, { timeout: 1000 });
+    }).toPass({ timeout: 30000 });
+  }
+  compose("stop", "node3");
+  try {
+    await refreshQuota("2 GiB");
+    await expect(page.getByRole("link", { name: /node3/ })).toContainText(
+      /unreachable|offline/,
+    );
+    await shot(page, "offline");
+  } finally {
+    compose("start", "node3");
+  }
+  await refreshQuota("3 GiB");
+
   await nav(page, "Files");
   await page.reload();
   await expect(page.getByText("No files stored")).toBeVisible();
@@ -355,6 +388,8 @@ test("drain, evaluate protection, inspect a job, cancel, then retire only after 
   await shot(page, "nodes");
   await button(page, "node1").click();
   await expect(button(page, "Start drain")).toBeVisible();
+  await expect(page.getByRole("dialog")).toContainText("Placement space");
+  await expect(page.getByRole("dialog")).toContainText("same-host");
   await shot(page, "node");
   await button(page, "Start drain").click();
   await shot(page, "drain");
