@@ -10,6 +10,8 @@
 
 ## 1. Fourteen-Phase Roadmap
 
+[Guided installation](deployment/install.md) targets Fedora. Native Windows still needs installation, persistence, service and networking validation. Android and iOS are excluded. Complete two-machine acceptance and confirm hosted CI before advancing to operational hardening. Multi-user sharing is a separate future design.
+
 | Phase | Status | Objective | Prerequisites | Key Deliverables | Acceptance Gate |
 |---|---|---|---|---|---|
 | **0** | **Done** | Architecture & specifications | Spec review | Architecture, DB, crypto, API, UI/CLI, ADRs, failure matrix | 30 Phase-0 criteria met |
@@ -26,10 +28,10 @@
 | **9.1** | Implemented locally | [Browser foundation](phases/phase-09.1-report.md) | Phase 8.3 | Same-origin sessions, shell and real overview | Secure cluster browser tests |
 | **9.2** | Implemented locally | [Web management console](phases/phase-09.2-report.md) | Phase 9.1 | Files, transfers, nodes, recovery and supported settings | Verify outcomes, confirmations and accessibility |
 | **9.3** | Physical acceptance pending | [Private LAN and pooling](phases/phase-09.3-report.md) | Phase 9.2 | Native Fedora nodes, explicit addresses and capacity reporting | [Two independent machines](deployment/private-lan.md#physical-acceptance) |
-| **9.4** | Planned | Simplified installation and device pairing | Phase 9.3 | Guided installation, operator approval and identity binding | Verify enrollment, expiry and error recovery |
+| **9.4** | Implemented locally, hardware pending | [Guided setup and device approval](phases/phase-09.4-report.md) | Phase 9.3 | Guided installation, operator approval and identity binding | [Physical enrollment, outage and reboot](deployment/private-lan.md#physical-acceptance) |
 | **10** | Planned | Operational hardening | Phase 9 | Backup and restoration, credentials, certificate lifecycle, maintenance and observability | Verify restoration, rotation and shutdown |
 | **Future** | Unscheduled | Multi-user access | Separate design | Accounts, shared storage permissions and administration | Verify isolation and authority |
-| **11** | Planned | Chaos & security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
+| **11** | Planned | Full-system, chaos and security verification | Phase 10 | Fault injection, concurrency races, security tests, failure matrix audit | All documented guarantees verified |
 | **12** | Planned | Benchmarking & optimization | Phase 11 | Criterion + workload harness, baseline & optimization report | Reproducible measurements published |
 | **13** | Planned | Packaging & MVP release | Phase 12 | Release binaries, Docker images, user/ops/security guides, demo script | Clean-clone reproducible 3-node MVP |
 

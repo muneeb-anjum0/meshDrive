@@ -140,7 +140,7 @@ target/release/meshdrive-coordinator "$C/config.toml"
 
 Leave the coordinator running. On A trust only the verified public CA in a dedicated browser profile. Open [the local console](https://127.0.0.1:9443/console/). Sign in with the token generated in `$HOME/.local/share/meshdrive-coordinator/state/admin.token`. Do not save it in browser autofill.
 
-Open **Storage nodes → Register node** twice. Enter the corresponding UUID, display name, HTTPS endpoint, failure domain and absolute credential path printed on A. The path ends in `state/credentials/<UUID>`. Enter the path, never its contents.
+Open **Storage nodes → Add device → Enter device details** for each node. Select **Enter manually for an existing installation**. Enter the corresponding UUID, display name, HTTPS endpoint, failure domain and absolute credential path printed on A. The path ends in `state/credentials/<UUID>`. Enter the path, never its contents. Select **Review device**, confirm the identity and choose **Approve registration**.
 
 | Computer | Name and domain | Endpoint |
 | --- | --- | --- |

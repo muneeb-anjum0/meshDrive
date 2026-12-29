@@ -149,3 +149,24 @@ it("explains provisioning before registration without collecting credentials", (
   );
   expect(screen.queryByRole("textbox")).toBeNull();
 });
+
+import { proposal } from "./onboarding";
+it("accepts only public proposals with an identity-bound credential reference", () => {
+  const id = "37448e9a-ee5e-4c18-970f-5c5202ac0a33";
+  const data = {
+    expected_node_id: id,
+    display_name: "desk",
+    endpoint_url: "https://192.168.1.3:9444",
+    failure_domain: "desk",
+    outbound_credential_ref: "/state/credentials/" + id,
+    quota_bytes: 1e9,
+  };
+  expect(proposal.safeParse(data).success).toBe(true);
+  for (const extra of [
+    { verifier: "private" },
+    { endpoint_url: "http://node:80" },
+    { outbound_credential_ref: "/credentials/other" },
+    { quota_bytes: -1 },
+  ])
+    expect(proposal.safeParse({ ...data, ...extra }).success).toBe(false);
+});

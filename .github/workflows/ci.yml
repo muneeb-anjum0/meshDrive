@@ -122,3 +122,6 @@ jobs:
         run: |
           npx playwright install chromium --only-shell
           npm run test:e2e
+
+      - name: Verify guided installation and seven native node registrations
+        run: python3 deploy/test_setup.py -v

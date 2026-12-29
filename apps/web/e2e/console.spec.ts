@@ -35,7 +35,7 @@ test.beforeAll(async () => {
       lab,
       "--web",
       "apps/web/dist",
-      "--defer-node3",
+      "--empty-web",
     ],
     { cwd: "../..", timeout: 150000, stdio: "pipe" },
   );
@@ -102,32 +102,84 @@ const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
 const nav = (page: Page, name: string) =>
   page.getByRole("navigation").getByRole("link", { name, exact: true }).click();
-test("enroll the provisioned third node using a reference", async () => {
+test("start empty and approve three real devices", async () => {
   const page = await openConsole();
   await shot(page, "login");
   await login(page);
-  await nav(page, "Storage nodes");
-  await button(page, "Register node").click();
+  await expect(page.getByText("No storage nodes registered.")).toBeVisible();
+  await shot(page, "first-run");
+  await page.getByRole("link", { name: "Add storage node" }).click();
   await expect(
-    page.getByRole("dialog").getByText(/Install MeshDrive Node/),
+    page.getByRole("dialog").getByText("Install MeshDrive Node"),
   ).toBeVisible();
   await shot(page, "setup");
-  const id = readFileSync(join(lab, "node3/config.toml"), "utf8").match(
-    /expected_node_id="([a-f0-9-]+)"/,
-  )?.[1];
-  if (!id) throw Error("Missing test node identity");
-  await page.getByLabel("Node ID").fill(id);
-  await page.getByLabel("Display name").fill("node3");
-  await page.getByLabel("HTTPS endpoint").fill("https://node3:9000");
-  await page.getByLabel("Failure domain").fill("same-host");
-  await page
-    .getByLabel("Coordinator credential reference")
-    .fill("/data/state/credentials/" + id);
-  await page
-    .getByRole("dialog")
-    .getByText("Register node", { exact: true })
-    .click();
-  await expect(page.getByText(/Registered node3/)).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.setViewportSize({ width: 360, height: 740 });
+  await shot(page, "setup-mobile");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  for (let i = 1; i <= 3; i++) {
+    const name = "node" + i;
+    const id = readFileSync(join(lab, name, "config.toml"), "utf8").match(
+      /expected_node_id="([a-f0-9-]+)"/,
+    )?.[1];
+    if (!id) throw Error("Missing test node identity");
+    const data = {
+      expected_node_id: id,
+      display_name: name,
+      endpoint_url: "https://" + name + ":9000",
+      failure_domain: "same-host",
+      outbound_credential_ref: "/data/state/credentials/" + id,
+    };
+    await button(page, "Add device").click();
+    await button(page, "Enter device details").click();
+    if (i === 2) {
+      await page.getByLabel(/Enter manually/).check();
+      await page.getByLabel("Node ID").fill(id);
+      await page.getByLabel("Display name").fill(name);
+      await page.getByLabel("HTTPS endpoint").fill(data.endpoint_url);
+      await page.getByLabel("Failure domain").fill(data.failure_domain);
+      await page
+        .getByLabel("Coordinator credential reference")
+        .fill(data.outbound_credential_ref);
+    } else {
+      const area = page.getByLabel("Public registration JSON");
+      await area.fill("{}");
+      await button(page, "Review device").click();
+      await expect(page.getByRole("alert")).toContainText(
+        "Check the public fields",
+      );
+      await area.fill(JSON.stringify({ ...data, quota_bytes: 1073741824 }));
+    }
+    await button(page, "Review device").click();
+    const verify = page.getByLabel(/I verified/);
+    await expect(verify).toBeVisible();
+    if (i === 1) {
+      await expect(page.getByRole("dialog")).toContainText(
+        "1,073,741,824 bytes",
+      );
+      await shot(page, "approval-mobile");
+      await page.setViewportSize({ width: 1280, height: 840 });
+      await shot(page, "approval");
+      await page.route(
+        "**/browser/nodes",
+        async (route) => {
+          await new Promise((resolve) => setTimeout(resolve, 600));
+          await route.continue();
+        },
+        { times: 1 },
+      );
+    }
+    await verify.focus();
+    await page.keyboard.press("Space");
+    await button(page, "Approve registration").click();
+    if (i === 1) await expect(button(page, "Submitting…")).toBeDisabled();
+    await expect(
+      page.getByText("Registered " + name, { exact: true }),
+    ).toBeVisible();
+    await expect(page.getByText(/Confirmed quota/)).toBeVisible();
+    if (i === 3) await shot(page, "registered");
+  }
   await page.close();
 });
 test("production shell, real summary, navigation, mobile and logout", async () => {

@@ -1,6 +1,8 @@
 # MeshDrive Documentation Index
 
-[Two laptops](deployment/two-laptops.md) · [Private LAN operator guide](deployment/private-lan.md) · [ADR 0020](adr/0020-private-lan.md) · [Phase 9.3 report](phases/phase-09.3-report.md)
+[Fedora installation](deployment/install.md) · [Connect two computers](deployment/onboarding.md) · [ADR 0021](adr/0021-device-onboarding.md) · [Phase 9.4 report](phases/phase-09.4-report.md)
+
+[Manual setup for two laptops](deployment/two-laptops.md) · [Private LAN operator guide](deployment/private-lan.md) · [ADR 0020](adr/0020-private-lan.md) · [Phase 9.3 report](phases/phase-09.3-report.md)
 
 [Phase 9.2 console report](phases/phase-09.2-report.md) · [Phase 9.1 report](phases/phase-09.1-report.md) · [Browser decision and sessions](adr/0019-browser-console.md) · [Console design](interfaces/web-ui-design.md) · [API and transfers](api/browser.md) · [Run the console](development/web.md)
 

@@ -1089,3 +1089,88 @@ dialog .code {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
 }
+.setupSteps {
+  list-style: none;
+  padding: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.setupSteps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.setupSteps b {
+  background: var(--wash);
+  padding: 4px 8px;
+  border-radius: 4px;
+}
+.setupSteps [aria-current] {
+  color: var(--blue);
+  font-weight: 600;
+}
+.setupSteps [aria-current] b {
+  background: var(--tint);
+  box-shadow: inset 0 -3px var(--blue);
+}
+.prepare {
+  display: grid;
+  gap: 10px;
+}
+.prepare .bar {
+  position: static;
+  margin: 0;
+  justify-content: flex-start;
+}
+.prepare footer,
+.prepare p {
+  margin-top: 0;
+}
+.prepare .code {
+  padding: 6px 10px;
+  background: var(--wash);
+  border-radius: 5px;
+}
+.approval {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.approval input {
+  width: 18px;
+  height: 18px;
+  min-width: 18px;
+  accent-color: var(--blue);
+}
+dialog textarea {
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  min-width: 0;
+  border: 1px solid #ced1d9;
+  border-radius: 5px;
+  font: 13px/1.5 var(--mono);
+  padding: 10px;
+}
+.empty .primary.button {
+  width: fit-content;
+  margin: 16px auto;
+}
+.empty h2 {
+  justify-content: center;
+}
+@media (max-width: 480px) {
+  .setupSteps {
+    font-size: 11px;
+  }
+  .setupSteps b {
+    padding: 3px 5px;
+  }
+  .setupSteps li {
+    gap: 3px;
+  }
+}

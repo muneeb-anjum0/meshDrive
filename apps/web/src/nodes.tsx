@@ -1,6 +1,8 @@
 import { placement } from "./pool";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { AddDevice } from "./onboarding";
+import type { NodeSummary } from "./contracts";
+import { Link, useSearchParams } from "react-router";
 import { Plus } from "lucide-react";
 import {
   Action,
@@ -171,8 +173,8 @@ function NodeDetails({ id, close }: { id: string; close: () => void }) {
 }
 export function Nodes() {
   const [params, set] = useSearchParams();
-  const [register, show] = useState(false);
-  const [message, notify] = useState("");
+  const register = params.has("add");
+  const [registered, notify] = useState<NodeSummary>();
   const id = params.get("id");
   const { offset, setOffset } = usePage();
   const q = useData(listing("nodes", offset), nodes);
@@ -183,19 +185,31 @@ export function Nodes() {
         summary="Health describes reachability. Intent controls placement."
       >
         <Refresh />
-        <button className="primary" onClick={() => show(true)}>
+        <button className="primary" onClick={() => set({ add: "1" })}>
           <Plus />
-          Register node
+          Add device
         </button>
       </Title>
       <details>
         <summary>Connect another computer</summary>
         <Setup />
       </details>
-      {message && (
-        <div className="notice good" role="status">
-          {message}
-        </div>
+      {registered && (
+        <section role="status" className="notice good">
+          <div>
+            <b>Registered {registered.display_name}</b>
+            <p>{registered.node_id}</p>
+            <p>
+              Confirmed quota · {bytes(registered.configured_quota_bytes)} ·
+              Health · {registered.observed_health} · Placement at registration
+              · {placement(registered)}
+            </p>
+            <Link to={"/nodes?id=" + registered.node_id}>
+              Open node details
+            </Link>{" "}
+            · <Link to="/">View storage pool</Link>
+          </div>
+        </section>
       )}
       <Result q={q}>
         {(d) => (
@@ -251,74 +265,7 @@ export function Nodes() {
         ) : (
           <p role="alert">Invalid node ID.</p>
         ))}
-      {register && (
-        <Action
-          title="Register storage node"
-          label="Register node"
-          close={() => show(false)}
-          run={async (data, signal) => {
-            const fields = Object.fromEntries(data);
-            const result = await read("nodes", node, signal, "POST", {
-              ...fields,
-              failure_domain: fields.failure_domain || null,
-            });
-            if (result.node_id !== fields.expected_node_id)
-              throw new RequestError("uncertain");
-            notify(
-              "Registered " +
-                result.display_name +
-                " · " +
-                result.node_id +
-                " · " +
-                result.operational_intent +
-                " · " +
-                result.observed_health +
-                ". Check placement space after the next poll.",
-            );
-          }}
-        >
-          <Setup />
-          <label>
-            Node ID
-            <input
-              name="expected_node_id"
-              pattern="[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}"
-              required
-              placeholder="Expected UUID"
-            />
-          </label>
-          <label>
-            Display name
-            <input required maxLength={128} name="display_name" />
-          </label>
-          <label>
-            HTTPS endpoint
-            <input
-              type="url"
-              pattern="https://.+"
-              required
-              name="endpoint_url"
-            />
-          </label>
-          <label>
-            Failure domain (optional)
-            <input name="failure_domain" maxLength={64} />
-          </label>
-          <label>
-            Coordinator credential reference
-            <input
-              required
-              name="outbound_credential_ref"
-              placeholder="State directory / credentials / node ID"
-              pattern=".*/credentials/[a-f0-9\x2d]{36}"
-            />
-          </label>
-          <p>
-            Enter the provisioned file path on the coordinator. Never paste a
-            node secret.
-          </p>
-        </Action>
-      )}
+      {register && <AddDevice close={() => set({})} confirmed={notify} />}
     </>
   );
 }

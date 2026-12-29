@@ -31,7 +31,7 @@ Use React text nodes for filenames, identifiers, search results, node names, rep
 | --- | --- |
 | Rename | Show the file ID, old and proposed name and the confirmed returned metadata. |
 | Delete | Confirm logical deletion. Physical generations may remain shared and retained. |
-| Register node | Confirm identity, endpoint and failure domain. Use an operator-provisioned credential reference only. Never collect node secrets. |
+| [Add device](../deployment/onboarding.md) | Review public fields or use manual entry. Require explicit approval and show authoritative quota and placement on success. Confirm identity, endpoint and failure domain. Use an operator-provisioned credential reference only. Never collect node secrets. |
 | Drain | Show requested intent, dependencies, outstanding work and blocked counts until refreshed. |
 | Cancel drain | Show the returned intent. Do not promise to undo completed copies. |
 | Retire | Require confirmation and coordinator approval. A pending request is not retirement. |

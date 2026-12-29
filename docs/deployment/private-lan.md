@@ -1,6 +1,6 @@
 # Private LAN storage
 
-Start with the [two-laptop instructions](two-laptops.md) for commands, certificate signing, installation and enrollment. [ADR 0020](../adr/0020-private-lan.md) explains the deployment choice. The reference uses native Fedora services, an ordinary user account per service where practical, reliable local filesystems and two computers that can reach each other. The console manages enrolled services. Installing a node and provisioning its identity are manual steps.
+For new installations use [guided onboarding](onboarding.md). For manual setup use the [two-laptop instructions](two-laptops.md) for commands, certificate signing, installation and enrollment. [ADR 0020](../adr/0020-private-lan.md) explains the deployment choice. The reference uses native Fedora services, an ordinary user account per service where practical, reliable local filesystems and two computers that can reach each other. The console manages enrolled services. Installation runs locally and authorization requires operator review.
 
 ## Two computers and one coordinator
 
@@ -101,6 +101,8 @@ The summary counts configured non-retired quotas, then reachable fresh healthy q
 
 ### Seven laptops
 
+For a fresh Fedora pool install the coordinator once on A. Run [the guided node cycle](onboarding.md#request-storage-on-b) on A through G, selecting 300 GB each in this example. Use loopback for A, six reserved private addresses for B through G and seven distinct physical labels. Sign each request separately, reload added addresses, start each node and approve each registration. Confirm each new identity and check aggregate eligible space before the next addition. Different hardware and quotas work. Sleeping nodes lose eligibility and the coordinator must remain available for normal access. The alternative manual steps follow the diagram.
+
 ```mermaid
 flowchart TB
   C[One coordinator] --> A[Host A · 300 GB]
@@ -114,7 +116,7 @@ flowchart TB
   F --> Y[Same generation · copy 2]
 ```
 
-Repeat the manual provisioning steps for each host with a fresh UUID, key, certificate, verifier, credential and domain label. Append each private socket to the existing allowlist and restart the coordinator before enrollment. Retain all existing authorized addresses. Never repeat initial key creation. Each 300 GB quota is 300,000,000,000 bytes. Seven contribute 2.1 TB raw. Perfectly balanced empty nodes yield theoretical RF1, RF2 and RF3 limits of 2.1 TB, 1.05 TB and 700 GB respectively. The UI uses binary units (1 GiB = 1,073,741,824 bytes, 1 TiB = 1,099,511,627,776 bytes). Its estimate divides remaining placement space by default RF and shows zero when there are too few eligible nodes. Unequal disks, encryption, per-generation ownership, contention and sleeping nodes can reduce writable space. Deduplication can save space.
+For manual installations repeat the manual provisioning steps for each host with a fresh UUID, key, certificate, verifier, credential and domain label. Append each private socket to the existing allowlist and restart the coordinator before enrollment. Retain all existing authorized addresses. Never repeat initial key creation. Each 300 GB quota is 300,000,000,000 bytes. Seven contribute 2.1 TB raw. Perfectly balanced empty nodes yield theoretical RF1, RF2 and RF3 limits of 2.1 TB, 1.05 TB and 700 GB respectively. The UI uses binary units (1 GiB = 1,073,741,824 bytes, 1 TiB = 1,099,511,627,776 bytes). Its estimate divides remaining placement space by default RF and shows zero when there are too few eligible nodes. Unequal disks, encryption, per-generation ownership, contention and sleeping nodes can reduce writable space. Deduplication can save space.
 
 The coordinator chooses destinations by chunk. It prefers new known domains, then available space and node ID. It may use distinct nodes in the same domain. Assign a common label to every process on one machine. Distinct labels are operator assertions. Two successful intact copies on independent computers can tolerate one unavailable owner if the coordinator and a valid copy of every required chunk remain accessible. A missing or corrupt final copy cannot be reconstructed from nothing. Insufficient eligible destinations can reject an upload with HTTP 507. No RF downgrade is implied.
 
@@ -122,7 +124,7 @@ The coordinator chooses destinations by chunk. It prefers new known domains, the
 
 Record the source revision, OS, addresses, volume paths, UUIDs, labels, quotas, timestamps and relevant screenshots privately. Omit tokens and keys.
 
-1. On two real computers complete the [quick start](two-laptops.md). Check both identities and positive eligible space. On A create a unique test file with `head -c 1048576 /dev/urandom > "$C/probe.bin"`. Upload it at RF2. Record the file ID and generation UUID from Files → file → Manifest.
+1. On two real computers complete [guided onboarding](onboarding.md) or the [manual quick start](two-laptops.md). Set `C="$HOME/.local/share/meshdrive/coordinator"` for guided setup or use the manual path below. Check both identities and positive eligible space. On A create a unique test file with `head -c 1048576 /dev/urandom > "$C/probe.bin"`. Upload it at RF2. Record the file ID and generation UUID from Files → file → Manifest.
 2. Inspect the coordinator's durable observations using the read-only command below. Replace the example variable with the actual generation UUID. Match the two distinct IDs to the machines and inspect the corresponding file locally on each computer.
 3. Verify through the console. Download to a new destination and use `cmp "$C/probe.bin" "$HOME/Downloads/probe.bin"` with the actual saved path. Record verification status and byte comparison.
 4. Restart B's service. Verify the unchanged UUID, storage marker, health, and another download. Separately reboot B and confirm the same facts including automatic service startup.
@@ -132,7 +134,8 @@ Record the source revision, OS, addresses, volume paths, UUIDs, labels, quotas, 
 
 ```bash
 # A, in another terminal
-C="$HOME/.local/share/meshdrive-coordinator"
+# Manual setup only. For guided setup use the path in step 1.
+C="${C:-$HOME/.local/share/meshdrive-coordinator}"
 GEN=replace-with-generation-uuid
 python3 - "$C/state/metadata.db" "$GEN" <<'PY'
 import sqlite3, sys, uuid

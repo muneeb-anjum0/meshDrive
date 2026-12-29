@@ -1,0 +1,16 @@
+[Unit]
+Description=MeshDrive node (guided installation)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/usr/bin/python3 %h/.local/lib/meshdrive/node/setup.py preflight node
+ExecStart=%h/.local/lib/meshdrive/node/daemon %h/.local/share/meshdrive/node/config.toml
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=60
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

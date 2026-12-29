@@ -13,6 +13,7 @@ parser.add_argument("--legacy", action="store_true", help="INSECURE plaintext co
 parser.add_argument("--recovery",action="store_true",help="exercise secure recovery policy")
 parser.add_argument("--cli", action="store_true", help="exercise the secure CLI and recovery")
 parser.add_argument("--web", type=Path, help="copy a trusted Vite build into a secure --cluster lab")
+parser.add_argument("--empty-web", action="store_true", help="leave all provisioned web lab nodes awaiting administrator approval")
 parser.add_argument("--defer-node3", action="store_true", help="leave the last secure web lab node provisioned for browser enrollment")
 parser.add_argument("--lan", action="store_true", help="exercise seven private IP endpoints on an isolated Compose bridge")
 args = parser.parse_args()
@@ -22,6 +23,8 @@ if args.lan:
     args.docker = True
     subnet = f"10.{secrets.randbelow(254)+1}.{secrets.randbelow(254)}"
 
+if args.empty_web and (not args.web or args.defer_node3):
+    parser.error("--empty-web requires --web without --defer-node3")
 if args.defer_node3 and not args.web:
     parser.error("--defer-node3 requires --web")
 if args.web and (not args.cluster or args.legacy or args.rf1):
@@ -517,7 +520,7 @@ def run():
         cli("init", "--endpoint", f"https://127.0.0.1:{ports['c']}", "--ca-cert", root/"ca.pem")
         cli("login", "--token-file", root/"c/state/admin.token")
     for n, identity in ids.items():
-        if args.defer_node3 and n == "node3":
+        if args.empty_web or (args.defer_node3 and n == "node3"):
             continue
         endpoint = f"{scheme}://{n}:9000" if docker else f"{scheme}://{host(n)}:{ports[n]}"
         if args.lan:
@@ -531,7 +534,7 @@ def run():
             continue
         wait(lambda: call("nodes", dict(expected_node_id=identity, display_name=n, failure_domain=("group-a" if n in ("node1","node2") else "group-b") if args.lan else "same-host",
              endpoint_url=endpoint, outbound_credential_ref=str(state/"state/credentials"/identity))))
-    healthy = lambda: call("cluster")["eligible_nodes"] == (2 if args.defer_node3 else len(ids))
+    healthy = lambda: call("cluster")["eligible_nodes"] == (0 if args.empty_web else 2 if args.defer_node3 else len(ids))
     wait(healthy)
     if secure:
         assert all((root/n/"server.key").stat().st_mode & 0o077 == 0 for n in services)

@@ -175,12 +175,28 @@ function Overview() {
                 </article>
               ))}
             </div>
-            <Pool data={data} />
+            {data.total_nodes > 0 && <Pool data={data} />}
             {data.total_nodes ? (
               <Topology />
             ) : (
               <Empty title="No storage nodes registered.">
-                <Link to="/nodes">Register a storage node</Link>
+                <h2>Welcome to MeshDrive</h2>
+                <p>
+                  The coordinator manages files and replicas. There is no
+                  storage available yet. Install MeshDrive Node on a Fedora
+                  computer to contribute disk space.
+                </p>
+                <Link className="primary button" to="/nodes?add=1">
+                  <Plus />
+                  Add storage node
+                </Link>
+                <a
+                  href="https://github.com/muneeb-anjum0/meshDrive/blob/main/docs/deployment/private-lan.md"
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Advanced setup
+                </a>
               </Empty>
             )}
             <Evidence data={data} />

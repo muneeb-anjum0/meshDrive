@@ -2,7 +2,26 @@
 
 ## Private storage pool
 
-Start with the [two-laptop quick start](docs/deployment/two-laptops.md) and [LAN operator guide](docs/deployment/private-lan.md). Build the release binaries on Fedora, provision each identity, choose a private storage directory and byte quota, then register the running services through Storage nodes. The reference keeps the coordinator and its web console on computer A. A local node and a second node on computer B hold encrypted copies. Only explicitly configured private IPv4 endpoints are added to the existing loopback policy. TLS remains mandatory for LAN storage.
+Start with the [Fedora installation guide](docs/deployment/install.md) and [connect two computers](docs/deployment/onboarding.md). A runs the coordinator and local web console. Run a storage node on each contributing laptop, including A for a two-computer RF2 pool. The helper builds from source, creates private configuration and installs user services.
+
+On A, from the repository root after installing prerequisites:
+
+```bash
+python3 deploy/setup.py install coordinator
+python3 deploy/setup.py init
+python3 deploy/setup.py start coordinator
+```
+
+On each storage computer:
+
+```bash
+python3 deploy/setup.py install node
+python3 deploy/setup.py request
+```
+
+Choose an empty directory, decimal GB quota, physical domain and reserved address. Follow the [authorization steps](docs/deployment/onboarding.md#authorize-on-a) to exchange the request and response privately, verify fingerprints and start the node. On A use [the console](https://127.0.0.1:9443/console/) to approve the public fields in **Add device**. Check the actual quota, health and placement before uploading. The administrator API stays on loopback. The coordinator connects to explicitly allowed private IPv4 endpoints using TLS.
+
+See [installation and service diagrams](docs/deployment/install.md), [pool architecture](docs/deployment/private-lan.md), [manual provisioning](docs/deployment/two-laptops.md) and the [Phase 9.4 report](docs/phases/phase-09.4-report.md). Seven native logical nodes passed local onboarding. Physical acceptance remains pending. This is a development installation. Native Windows, Android and iOS are unsupported.
 
 Seven laptops at 300 GB each contribute 2.1 TB of raw quota. Two copies per chunk give a theoretical 1.05 TB before overhead. The dashboard separates quota, eligible space, observed payloads and logical file size. Distinct node IDs can share hardware. Assign honest failure-domain labels and verify placement. Sleep, insufficient free space and an unavailable coordinator can prevent access or writes.
 
