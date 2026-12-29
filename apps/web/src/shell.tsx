@@ -199,7 +199,10 @@ function Overview() {
                 </a>
               </Empty>
             )}
-            <Evidence data={data} />
+            <details>
+              <summary>Advanced health details</summary>
+              <Evidence data={data} />
+            </details>
             <details>
               <summary>How to read this snapshot</summary>
               <p>
@@ -243,23 +246,27 @@ export function Shell({ logout }: { logout: () => void }) {
             </button>
           </div>
           <nav className={open ? "open" : ""}>
-            {links.map(([path, label, Icon]) => (
-              <div key={path}>
-                {(path === "" || path === "repairs" || path === "settings") && (
-                  <small className="cap">
-                    {path === ""
-                      ? "Workspace"
-                      : path === "repairs"
-                        ? "Operations"
-                        : "System"}
-                  </small>
-                )}
-                <NavLink to={"/" + path} end onClick={() => setOpen(false)}>
-                  <Icon />
-                  {label}
-                </NavLink>
-              </div>
-            ))}
+            {links
+              .filter(([path]) => !["repairs", "activity"].includes(path))
+              .map(([path, label, Icon]) => (
+                <div key={path}>
+                  {(path === "" ||
+                    path === "repairs" ||
+                    path === "settings") && (
+                    <small className="cap">
+                      {path === ""
+                        ? "Workspace"
+                        : path === "repairs"
+                          ? "Operations"
+                          : "System"}
+                    </small>
+                  )}
+                  <NavLink to={"/" + path} end onClick={() => setOpen(false)}>
+                    <Icon />
+                    {label}
+                  </NavLink>
+                </div>
+              ))}
           </nav>
           <div className="sidebar-end">
             <ShieldCheck />

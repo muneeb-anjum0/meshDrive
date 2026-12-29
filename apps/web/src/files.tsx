@@ -76,19 +76,30 @@ function FileDetails({
         {({ file: f, manifest_entries: entries, manifest_truncated }) => (
           <>
             <h3>{f.name}</h3>
-            <Facts
-              rows={{
-                "File ID": <Code value={id} />,
-                State: <Status value={f.state} />,
-                Size: bytes(f.size_bytes),
-                Created: date(f.created_at),
-                Updated: date(f.updated_at),
-                Replication: copies(f.effective_replication_factor),
-                Chunks: f.chunk_count,
-                "Chunk size": bytes(f.chunk_size_bytes),
-                BLAKE3: <Code value={f.file_plaintext_digest} />,
-              }}
-            />
+            <details>
+              <summary>Technical file details</summary>
+              <Facts
+                rows={{
+                  "File ID": <Code value={id} />,
+                  State: <Status value={f.state} />,
+                  Size: bytes(f.size_bytes),
+                  Created: date(f.created_at),
+                  Updated: date(f.updated_at),
+                  Replication: copies(f.effective_replication_factor),
+                  Chunks: f.chunk_count,
+                  "Chunk size": bytes(f.chunk_size_bytes),
+                  BLAKE3: <Code value={f.file_plaintext_digest} />,
+                }}
+              />
+            </details>
+            <p>
+              {bytes(f.size_bytes)} · {f.effective_replication_factor} copies
+              requested
+            </p>
+            <p>
+              Select Verify file to check that every part has enough readable
+              copies.
+            </p>
             {f.state === "COMMITTED" && (
               <div className="actions">
                 <DownloadFile data={f} />
@@ -110,7 +121,16 @@ function FileDetails({
               <Result q={verify}>
                 {(v) => (
                   <section aria-live="polite">
-                    <h3>Integrity result · {v.status}</h3>
+                    <h3>
+                      {v.status === "VALID"
+                        ? "File checked successfully"
+                        : "File needs attention"}
+                    </h3>
+                    <p>
+                      {v.replicas.verified} verified part copies. Required
+                      copies per part: {f.effective_replication_factor}. This
+                      check covers every part of the file.
+                    </p>
                     <small>
                       Checked {new Date(verify.dataUpdatedAt).toLocaleString()}
                     </small>

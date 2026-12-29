@@ -575,6 +575,16 @@ export function Settings({ logout }: { logout: () => void }) {
       >
         <Refresh />
       </Title>
+      <section className="panel">
+        <h2>Advanced tools</h2>
+        <p>Inspect storage protection and background work.</p>
+        <p>
+          <Link to="/repairs">Storage protection and repair</Link>
+        </p>
+        <p>
+          <Link to="/activity">System activity</Link>
+        </p>
+      </section>
       <div className="panels">
         <section className="panel">
           <h2>Administrator session</h2>

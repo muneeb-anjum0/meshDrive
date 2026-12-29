@@ -231,22 +231,25 @@ export function Nodes() {
                       </button>
                     </h2>
                     <small>{n.endpoint_url}</small>
-                    <Facts
-                      rows={{
-                        "Node ID": <Code value={n.node_id} />,
-                        Intent: <Status value={n.operational_intent} />,
-                        "Last managed payloads": capacity(
-                          n.managed_payload_bytes,
-                        ),
-                        Quota: bytes(n.configured_quota_bytes),
-                        "Placement space": placement(n),
-                        Reserved: capacity(n.reserved_bytes ?? null),
-                        "Failure domain": n.failure_domain,
-                        "Last seen": n.last_seen_at
-                          ? date(n.last_seen_at)
-                          : null,
-                      }}
-                    />
+                    <details>
+                      <summary>Device technical details</summary>
+                      <Facts
+                        rows={{
+                          "Node ID": <Code value={n.node_id} />,
+                          Intent: <Status value={n.operational_intent} />,
+                          "Last managed payloads": capacity(
+                            n.managed_payload_bytes,
+                          ),
+                          Quota: bytes(n.configured_quota_bytes),
+                          "Placement space": placement(n),
+                          Reserved: capacity(n.reserved_bytes ?? null),
+                          "Failure domain": n.failure_domain,
+                          "Last seen": n.last_seen_at
+                            ? date(n.last_seen_at)
+                            : null,
+                        }}
+                      />
+                    </details>
                   </article>
                 ))}
               </div>

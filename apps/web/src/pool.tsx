@@ -36,8 +36,8 @@ export function Pool({ data }: { data: Cluster }) {
       </div>
       <div className="poolGrid">
         <div>
-          <small>Available for placement</small>
-          <strong>{bytes(p.allocatable_bytes)}</strong>
+          <small>Estimated space for your files</small>
+          <strong>{estimate === null ? "Unknown" : bytes(estimate)}</strong>
           {p.configured_bytes > 0 && (
             <progress
               aria-label="Available share of configured quota"
@@ -46,24 +46,27 @@ export function Pool({ data }: { data: Cluster }) {
             />
           )}
           <p>
-            {estimate === null ? "Unknown" : bytes(estimate)} theoretical
-            remaining at RF{rf}
+            Keeps {rf} copies of each file part. Actual space depends on
+            connected devices.
           </p>
         </div>
-        <Facts
-          rows={{
-            "Configured quota": bytes(p.configured_bytes),
-            "Reachable quota": bytes(p.reachable_bytes),
-            "Eligible quota": bytes(p.eligible_bytes),
-          }}
-        />
-        <Facts
-          rows={{
-            "Reachable payloads": bytes(p.observed_payload_bytes),
-            "Reserved for writes": bytes(data.replication.reserved_bytes),
-            "Logical files": bytes(p.logical_bytes),
-          }}
-        />
+        <details>
+          <summary>Technical capacity details</summary>
+          <Facts
+            rows={{
+              "Configured quota": bytes(p.configured_bytes),
+              "Reachable quota": bytes(p.reachable_bytes),
+              "Eligible quota": bytes(p.eligible_bytes),
+            }}
+          />
+          <Facts
+            rows={{
+              "Reachable payloads": bytes(p.observed_payload_bytes),
+              "Reserved for writes": bytes(data.replication.reserved_bytes),
+              "Logical files": bytes(p.logical_bytes),
+            }}
+          />
+        </details>
       </div>
       {p.stale_nodes > 0 && (
         <p className="notice warn">
