@@ -1174,3 +1174,26 @@ dialog textarea {
     gap: 3px;
   }
 }
+
+.drive-drop {
+  padding: 36px 24px;
+  margin-bottom: 24px;
+  border: 1px dashed #aab8ff;
+  border-radius: 12px;
+  text-align: center;
+  background:
+    radial-gradient(#cbd2ff 0.7px, transparent 0.7px) 0 0 / 16px 16px,
+    #f8f9ff;
+}
+.drive-drop > .disk {
+  margin: 0 auto 16px;
+}
+.drive-drop h2 {
+  font-size: 22px;
+  margin-bottom: 8px;
+}
+.drive-drop small {
+  display: block;
+  margin-top: 12px;
+  color: var(--muted);
+}

@@ -123,8 +123,8 @@ export function LocalTasks() {
   return (
     <section className="panel">
       <div className="bar">
-        <h2>Browser transfers</h2>
-        <Link to="/transfers">Coordinator records</Link>
+        <h2>Your transfers</h2>
+        <Link to="/transfers">Upload history</Link>
       </div>
       {tasks.map((t) => (
         <div key={t.id} className="task">
@@ -136,7 +136,7 @@ export function LocalTasks() {
             <span role="status" className={t.warning ? "warn" : ""}>
               {t.stage}
             </span>{" "}
-            {t.fileId && <Link to={"/files?id=" + t.fileId}>Inspect file</Link>}
+            {t.fileId && <Link to={"/files?id=" + t.fileId}>Open file</Link>}
           </div>
           {t.done ? (
             <button onClick={() => dismiss(t.id)}>
@@ -192,21 +192,21 @@ export function UploadDialog({ close }: { close: () => void }) {
           </button>
         </div>
       ))}
-      <label>
-        Replication factor
-        <select value={rf} onChange={(e) => select(e.target.value)}>
-          <option value="">Cluster default</option>
-          {[1, 2, 3, 4, 5].map((n) => (
-            <option key={n} value={n}>
-              RF {n}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p>
-        Copies on distinct eligible nodes. Sending all bytes does not confirm
-        storage. Keep this tab open until the coordinator responds.
-      </p>
+      <details>
+        <summary>Advanced upload options</summary>
+        <label>
+          Replication factor
+          <select value={rf} onChange={(e) => select(e.target.value)}>
+            <option value="">Cluster default</option>
+            {[1, 2, 3, 4, 5].map((n) => (
+              <option key={n} value={n}>
+                RF {n}
+              </option>
+            ))}
+          </select>
+        </label>
+      </details>
+      <p>Keep this tab open until the upload finishes.</p>
       <footer>
         <button disabled={!files.length} onClick={() => set([])}>
           Clear queue

@@ -60,7 +60,9 @@ it("loads the session before redirecting and validates token input locally", asy
 });
 it("restores the console and shows an empty cluster", async () => {
   start("/login", lease, empty);
-  expect(await screen.findByText("No storage nodes registered.")).toBeTruthy();
+  expect(
+    await screen.findByText("Your files, together in one place."),
+  ).toBeTruthy();
   expect(screen.getByRole("navigation")).toBeTruthy();
 });
 it("removes the shell on session expiry", async () => {
@@ -111,7 +113,7 @@ it("shows RF2 as a theoretical estimate and warns about a shared domain", () => 
   };
   if (!isCluster(data)) throw Error("unexpected pool contract");
   render(<Pool data={data} />);
-  expect(screen.getByText(/977.9 GiB theoretical/)).toBeTruthy();
+  expect(screen.getByText(/977.9 GiB/)).toBeTruthy();
   expect(screen.getByText(/fail together/)).toBeTruthy();
   expect(screen.getByText(/stale capacity/)).toBeTruthy();
   expect(

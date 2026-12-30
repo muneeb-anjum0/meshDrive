@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Download, FileText, Plus, Search } from "lucide-react";
 import {
+  Disk,
   Loading,
   Action,
   Code,
@@ -229,6 +230,8 @@ function FileDetails({
 export function Files() {
   const [params, set] = useSearchParams();
   const id = params.get("id");
+  const quickPicker = useRef<HTMLInputElement>(null);
+  const quickQueue = useQueue();
   const [term, type] = useState("");
   const [search, filter] = useState("");
   const [sort, order] = useState("");
@@ -240,16 +243,40 @@ export function Files() {
   }
   return (
     <>
-      <Title
-        name="Files"
-        summary="Manage logical files and inspect their stored generations."
-      >
+      <Title name="Files" summary="Your files, together in one place.">
         <Refresh />
-        <button className="primary" onClick={() => set({ upload: "1" })}>
+        <button
+          className="primary"
+          onClick={() => quickPicker.current?.click()}
+        >
           <Plus />
           Upload files
         </button>
       </Title>
+      <input
+        hidden
+        type="file"
+        multiple
+        ref={quickPicker}
+        aria-label="Upload files directly"
+        onChange={(e) => {
+          if (e.target.files) quickQueue.upload(Array.from(e.target.files), "");
+          e.target.value = "";
+        }}
+      />
+      <section
+        className="drive-drop"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          quickQueue.upload(Array.from(e.dataTransfer.files), "");
+        }}
+      >
+        <Disk />
+        <h2>A little space for everything.</h2>
+        <p>Drop files here to upload, or choose Upload files above.</p>
+        <small>Keep this tab open until your upload finishes.</small>
+      </section>
       {message && (
         <div role="status" className="notice good">
           {message}
@@ -305,16 +332,11 @@ export function Files() {
                 <table aria-label="Files">
                   <thead>
                     <tr>
-                      {[
-                        "Filename",
-                        "Size",
-                        "Copies",
-                        "State",
-                        "Created",
-                        "Actions",
-                      ].map((k) => (
-                        <th key={k}>{k}</th>
-                      ))}
+                      {["Filename", "Size", "State", "Created", "Actions"].map(
+                        (k) => (
+                          <th key={k}>{k}</th>
+                        ),
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -340,9 +362,7 @@ export function Files() {
                             </button>
                           </td>
                           <td data-label="Size">{bytes(f.size_bytes)}</td>
-                          <td data-label="Copies">
-                            {copies(f.effective_replication_factor)}
-                          </td>
+
                           <td data-label="State">
                             <Status value={f.state} />
                           </td>
@@ -369,7 +389,7 @@ export function Files() {
                   ? "Try another name or clear your search."
                   : offset
                     ? "Return to the previous page."
-                    : "Upload your first file to this cluster."}
+                    : "Choose Upload files to get started."}
               </Empty>
             )}
             <Pager page={data} set={setOffset} />
@@ -377,9 +397,8 @@ export function Files() {
         )}
       </Result>
       <small>
-        Open a filename for verification, rename and deletion. Downloads up to
-        64 MiB are checked with BLAKE3 before the save prompt. Use the CLI for
-        larger files or atomic publication.
+        Select a filename to rename, check or delete it. Browser downloads
+        support files up to 64 MiB.
       </small>
       {params.has("upload") && <UploadDialog close={close} />}
       {id &&

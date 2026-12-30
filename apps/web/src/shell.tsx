@@ -247,7 +247,10 @@ export function Shell({ logout }: { logout: () => void }) {
           </div>
           <nav className={open ? "open" : ""}>
             {links
-              .filter(([path]) => !["repairs", "activity"].includes(path))
+              .filter(
+                ([path]) =>
+                  !["", "nodes", "repairs", "activity"].includes(path),
+              )
               .map(([path, label, Icon]) => (
                 <div key={path}>
                   {(path === "" ||
@@ -276,10 +279,10 @@ export function Shell({ logout }: { logout: () => void }) {
         <div className="workspace">
           <header>
             <span>
-              Console <ChevronRight />{" "}
+              My drive <ChevronRight />{" "}
               <b>
                 {links.find(([p]) => route.pathname === "/" + p)?.[1] ??
-                  "Unknown"}
+                  "Files"}
               </b>
             </span>
             <UserRound />
@@ -288,7 +291,8 @@ export function Shell({ logout }: { logout: () => void }) {
           <main tabIndex={-1} key={route.pathname}>
             <LocalTasks />
             <Routes>
-              <Route index element={<Overview />} />
+              <Route index element={<Files />} />
+              <Route path="overview" element={<Overview />} />
               <Route path="files" element={<Files />} />
               <Route path="nodes" element={<Nodes />} />
               <Route path="transfers" element={<Transfers />} />
